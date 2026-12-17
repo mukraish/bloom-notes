@@ -8,6 +8,7 @@ import { BedView, ListView, SproutsView, TodayView } from "./components/Views";
 import { Forage } from "./components/Forage";
 import { Almanac } from "./components/Almanac";
 import { StatusBar } from "./components/StatusBar";
+import { GardenView } from "./components/GardenView";
 import type { AppAction } from "./editor/slashCommands";
 
 export default function App() {
@@ -21,6 +22,7 @@ export default function App() {
   const [forageOpen, setForageOpen] = useState(false);
   const [almanacOpen, setAlmanacOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [nudgeCount, setNudgeCount] = useState(0);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -31,6 +33,7 @@ export default function App() {
     const [t, sp] = await Promise.all([api.gardenTree(), api.sprouts(showDone)]);
     setTree(t);
     setSprouts(sp);
+    api.gardenView().then((g) => setNudgeCount(g.nudges.length)).catch(() => undefined);
   }, [showDone]);
 
   // ---------------------------------------------------------- navigation
@@ -212,6 +215,8 @@ export default function App() {
     ) : (
       <div className="page muted">That bed is empty now.</div>
     );
+  } else if (view.kind === "garden") {
+    main = <GardenView tree={tree} onOpen={(id) => open({ kind: "seed", id })} onChanged={refresh} notify={notify} />;
   } else if (view.kind === "sprouts") {
     main = (
       <SproutsView
@@ -247,6 +252,7 @@ export default function App() {
         tree={tree}
         view={view}
         sproutCount={sprouts.filter((s) => !s.done).length}
+        nudgeCount={nudgeCount}
         onNavigate={open}
         onNewSeed={() => plant()}
         onForage={() => setForageOpen(true)}

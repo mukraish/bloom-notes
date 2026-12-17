@@ -64,7 +64,7 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: 
 .ok { color: var(--accent); font-size: 12px; }
 
 /* Buttons */
-button:not(.nav-row):not(.plot-title):not(.seed-card):not(.vine):not(.palette-hit):not(.suggest-item):not(.status-item):not(.link-button):not(.new-seed) {
+button:not(.nav-row):not(.plot-title):not(.seed-card):not(.vine):not(.palette-hit):not(.suggest-item):not(.status-item):not(.link-button):not(.new-seed):not(.plant) {
   background: var(--accent);
   color: #fff;
   border: none;
@@ -262,3 +262,59 @@ button.seed-card:hover { border-color: var(--accent); }
 .status-item { background: none; border: none; color: var(--text); padding: 3px 4px; border-radius: 4px; }
 .status-item:hover { background: var(--panel-2); }
 .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 8px; box-shadow: var(--shadow); font-size: 13px; z-index: 60; }
+
+/* macOS: the window's traffic lights sit over the sidebar's top edge. */
+.sidebar { padding-top: 38px; }
+.brand { cursor: default; }
+.count.attention { background: #d9772f; color: #fff; border-radius: 9px; padding: 0 6px; font-weight: 600; }
+
+/* ---------------------------------------------------------------- Garden view */
+.garden-page { max-width: 1180px; }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; flex-shrink: 0; }
+.segmented button { background: transparent !important; color: var(--text) !important; border-radius: 0 !important; padding: 5px 12px !important; }
+.segmented button.on { background: var(--accent-soft) !important; color: var(--accent) !important; font-weight: 600; }
+
+.nudges { margin: 8px 0 18px; display: grid; gap: 8px; }
+.nudges h2 { margin: 0 0 4px; }
+.nudge { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: var(--radius); padding: 8px 12px; }
+.nudge p { margin: 0 0 6px; }
+.nudge-body { flex: 1; }
+.nudge-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.nudge-thirsty { border-left-color: #c7b04f; }
+.nudge-wilting { border-left-color: #d08b3a; }
+.nudge-rotting { border-left-color: #a14b2c; }
+.nudge-overgrown { border-left-color: #4c7f3a; }
+.nudge-gone-to-seed { border-left-color: #b9b3a2; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 16px; }
+.legend-item { background: var(--bg) !important; color: var(--text) !important; border: 1px solid var(--line) !important; border-radius: 14px !important; padding: 3px 10px !important; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.legend-item.on { border-color: var(--accent) !important; background: var(--accent-soft) !important; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.dot-thriving { background: #5fae6a; }
+.dot-thirsty { background: #c7b04f; }
+.dot-wilting { background: #d08b3a; }
+.dot-rotting { background: #a14b2c; }
+.dot-overgrown { background: #2f7a40; }
+.dot-gone-to-seed { background: #cfc9b8; }
+.dot-dormant { background: #a1ab9c; }
+
+.beds-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.garden-bed { border-radius: 12px; background: linear-gradient(#eef4e6, #e4ecd8); border: 1px solid #d5dfc6; overflow: hidden; }
+.garden-bed.nursery { background: linear-gradient(#f3efe4, #ebe4d2); border-color: #ddd3bb; }
+.garden-bed-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 8px 12px 0; }
+.garden-soil {
+  display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 6px 8px 10px; min-height: 110px; align-items: flex-end;
+  background: linear-gradient(transparent 78%, rgba(122, 86, 54, 0.18) 78%);
+}
+.plant { background: none; border: none; padding: 2px; width: 76px; display: flex; flex-direction: column; align-items: center; border-radius: 8px; }
+.plant:hover { background: rgba(255, 255, 255, 0.55); }
+.plant-label { font-size: 11px; line-height: 1.25; text-align: center; color: #3c3a33; max-width: 72px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.plant-sprite { overflow: visible; }
+.plant-rotting .plant-label, .plant-wilting .plant-label { color: #8a5a2b; }
+@media (prefers-color-scheme: dark) {
+  .garden-bed { background: linear-gradient(#26301f, #1f281a); border-color: #34412b; }
+  .garden-bed.nursery { background: linear-gradient(#2d2a22, #26231c); border-color: #3d382c; }
+  .plant-label { color: var(--text); }
+  .plant:hover { background: rgba(255, 255, 255, 0.06); }
+}
+.field select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }

@@ -6,12 +6,14 @@ export type View =
   | { kind: "seed"; id: string }
   | { kind: "bed"; plot: string; bed: string }
   | { kind: "sprouts" }
+  | { kind: "garden" }
   | { kind: "list"; which: "seedbed" | "harvests" | "compost" };
 
 interface Props {
   tree: GardenTree | null;
   view: View;
   sproutCount: number;
+  nudgeCount: number;
   onNavigate: (view: View) => void;
   onNewSeed: () => void;
   onForage: () => void;
@@ -21,14 +23,14 @@ interface Props {
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 export const MOD = isMac ? "⌘" : "Ctrl+";
 
-export function Sidebar({ tree, view, sproutCount, onNavigate, onNewSeed, onForage, onAlmanac }: Props) {
+export function Sidebar({ tree, view, sproutCount, nudgeCount, onNavigate, onNewSeed, onForage, onAlmanac }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(view);
   const seedActive = (id: string) => view.kind === "seed" && view.id === id;
 
   return (
     <nav className="sidebar">
-      <div className="brand">
+      <div className="brand" data-tauri-drag-region>
         <span className="brand-mark">🌼</span> Bloom Notes
       </div>
 
@@ -44,6 +46,14 @@ export function Sidebar({ tree, view, sproutCount, onNavigate, onNewSeed, onFora
       <div className="nav-group">
         <button className={`nav-row ${active({ kind: "today" }) ? "active" : ""}`} onClick={() => onNavigate({ kind: "today" })}>
           <span>☀️ Today</span>
+        </button>
+        <button
+          className={`nav-row ${active({ kind: "garden" }) ? "active" : ""}`}
+          onClick={() => onNavigate({ kind: "garden" })}
+          title={nudgeCount ? `${nudgeCount} plants need tending` : "Your garden"}
+        >
+          <span>🌻 Garden</span>
+          {nudgeCount > 0 && <span className="count attention">{nudgeCount}</span>}
         </button>
         <button className={`nav-row ${active({ kind: "sprouts" }) ? "active" : ""}`} onClick={() => onNavigate({ kind: "sprouts" })}>
           <span>🌱 Sprouts</span>

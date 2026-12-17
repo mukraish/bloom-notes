@@ -139,7 +139,11 @@ export interface BedRef {
 }
 
 /** Almanac: app settings. Secrets are never stored here, only in the Keychain. */
+/** What kind of garden this is. It shapes how the Gardener organizes it. */
+export type Persona = "business" | "life";
+
 export interface Almanac {
+  persona: Persona;
   garden_path: string;
   ollama_url: string;
   chat_model: string;
@@ -177,4 +181,45 @@ export interface OllamaCheck {
   ok: boolean;
   models: string[];
   message: string;
+}
+
+// ------------------------------------------------------------ the Garden view
+
+export type Stage = "seed" | "seedling" | "sprouting" | "growing" | "budding" | "bloomed";
+export type Condition = "thriving" | "thirsty" | "wilting" | "rotting" | "overgrown" | "gone-to-seed" | "dormant";
+
+/** How a seed looks in the Garden view. */
+export interface Plant {
+  id: string;
+  title: string;
+  plot?: string | null;
+  bed?: string | null;
+  stage: Stage;
+  condition: Condition;
+  /** 0..1, from how recently you opened it. */
+  sunlight: number;
+  /** 0..1, from how recently you edited it. */
+  water: number;
+  open_sprouts: number;
+  done_sprouts: number;
+  overdue_sprouts: number;
+  days_since_edit: number;
+  days_since_visit: number;
+  reasons: string[];
+}
+
+export type NudgeAction = "open" | "compost" | "prune-split" | "prune-bloomed" | "snooze";
+
+/** A reminder from the Gardener about a plant that needs you. */
+export interface Nudge {
+  seed_id: string;
+  condition: Condition;
+  message: string;
+  actions: NudgeAction[];
+  other_id?: string | null;
+}
+
+export interface GardenViewData {
+  plants: Plant[];
+  nudges: Nudge[];
 }

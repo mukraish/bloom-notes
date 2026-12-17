@@ -2,12 +2,15 @@
 //! Secrets never live here; see `secrets.rs`.
 
 use crate::error::Result;
+use crate::persona::Persona;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Almanac {
+    /// What kind of garden this is; shapes how the Gardener organizes it.
+    pub persona: Persona,
     pub garden_path: String,
     pub ollama_url: String,
     pub chat_model: String,
@@ -28,6 +31,7 @@ pub struct Almanac {
 impl Default for Almanac {
     fn default() -> Self {
         Almanac {
+            persona: Persona::Business,
             garden_path: "~/BloomGarden".into(),
             ollama_url: "http://localhost:11434".into(),
             chat_model: "llama3.1:8b".into(),

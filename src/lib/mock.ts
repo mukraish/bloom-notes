@@ -5,6 +5,12 @@
 
 import type {
   Almanac,
+  Condition,
+  GardenViewData,
+  Nudge,
+  NudgeAction,
+  Plant,
+  Stage,
   BedRef,
   CalendarEvent,
   GardenTree,
@@ -13,9 +19,10 @@ import type {
   Sprout,
 } from "./types";
 
-const KEY = "bloom-mock-garden-v1";
+const KEY = "bloom-mock-garden-v2";
 
 const now = () => new Date().toISOString();
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
 const id = () => Math.random().toString(36).slice(2, 12);
 
 function emptySoil(): Seed["soil"] {
@@ -39,6 +46,9 @@ function sampleEvent(): CalendarEvent {
     is_one_on_one: true,
   };
 }
+
+const VISITS: Record<string, string> = {};
+const SNOOZED = new Set<string>();
 
 const BEDS: BedRef[] = [
   { slug: "sarah-chen", title: "1:1 · Sarah Chen", plot: "one-on-ones" },
@@ -85,6 +95,43 @@ function samples(): Seed[] {
       title: "Random idea: weekly demo day",
       body: "What if we did a 20 minute demo every Friday? :tada:\n",
     }),
+    mk({
+      title: "Vendor contract renewal",
+      plot: "projects",
+      bed: "platform-migration",
+      updated: daysAgo(34),
+      created: daysAgo(40),
+      body: "- [ ] Get legal to review the renewal\n- [ ] Compare against the new quote\n- [ ] Decide by end of quarter\n",
+    }),
+    mk({
+      title: "Old roadmap ideas",
+      plot: "planning",
+      bed: "q1-planning",
+      updated: daysAgo(75),
+      created: daysAgo(90),
+      body: "- [ ] Revisit the plugin marketplace idea\n- [ ] Ask Priya about the analytics backlog\n",
+    }),
+    mk({
+      title: "Offsite logistics",
+      plot: "planning",
+      bed: "q1-planning",
+      updated: daysAgo(36),
+      body: "- [x] Book venue\n- [x] Send invites\n- [x] Order catering\n",
+    }),
+    mk({
+      title: "Architecture notes (everything)",
+      plot: "projects",
+      bed: "platform-migration",
+      updated: daysAgo(2),
+      body: "## Auth\n\n" + "We need to move the token service. ".repeat(90) + "\n\n## Storage\n\n" + "Sharding plan and costs. ".repeat(90) + "\n\n## Rollout\n\n" + "Phased by region. ".repeat(60) + "\n",
+    }),
+    mk({
+      title: "Interview loop feedback",
+      plot: "one-on-ones",
+      bed: "sarah-chen",
+      updated: daysAgo(9),
+      body: "Candidate was strong on systems design.\n\n- [ ] Write up feedback for Sarah\n- [x] Fill in the scorecard\n",
+    }),
   ];
 }
 
@@ -125,6 +172,7 @@ function sproutsOf(s: Seed): Sprout[] {
 }
 
 let almanac: Almanac = {
+  persona: "business",
   garden_path: "~/BloomGarden",
   ollama_url: "http://localhost:11434",
   chat_model: "llama3.1:8b",
@@ -186,7 +234,21 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       return tree;
     }
     case "load_seed":
+      VISITS[args.id] = now();
       return find(args.id);
+    case "garden_view":
+      return mockGardenView(seeds);
+    case "snooze_seed":
+      SNOOZED.add(args.id);
+      return;
+    case "prune_bloomed": {
+      const s = find(args.id);
+      s.body = s.body.split("\n").filter((l) => !/^\s*[-*] \[[xX]\]/.test(l)).join("\n");
+      store(seeds);
+      return s;
+    }
+    case "prune_split":
+      throw new Error("Pruning runs in the desktop app");
     case "create_seed": {
       const s: Seed = {
         id: id(),
@@ -319,4 +381,57 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
 
 function titleize(slug: string) {
   return slug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// A simplified copy of src-tauri/src/health.rs, for the browser preview only.
+function mockGardenView(seeds: Seed[]): GardenViewData {
+  const plants: Plant[] = [];
+  const nudges: Nudge[] = [];
+  for (const s of seeds.filter((x) => !x.composted && x.plot !== "harvests" && x.body.trim())) {
+    const sp = sproutsOf(s);
+    const open = sp.filter((x) => !x.done).length;
+    const done = sp.length - open;
+    const since = (Date.now() - new Date(s.updated).getTime()) / 86_400_000;
+    const visit = VISITS[s.id] ? (Date.now() - new Date(VISITS[s.id]).getTime()) / 86_400_000 : since;
+    const words = s.body.split(/\s+/).length;
+    const stage: Stage = sp.length
+      ? open === 0 ? "bloomed" : done / sp.length >= 0.5 ? "budding" : "sprouting"
+      : words < 15 ? "seed" : words < 80 ? "seedling" : "growing";
+    let condition: Condition = "thriving";
+    let message = "";
+    const name = `“${s.title || "Untitled seed"}”`;
+    if (open && since > 60) {
+      condition = "rotting";
+      message = `${name} is starting to rot: ${open} sprouts untended for ${Math.round(since / 30)} months. Revive it, or pull it from the garden?`;
+    } else if (open && since > 21) {
+      condition = "wilting";
+      message = `You haven't watered ${name} in a month. It's wilting with ${open} open sprouts. Should it get some sunlight, or be pulled from the garden?`;
+    } else if (s.body.length > 6000) {
+      condition = "overgrown";
+      message = `${name} is overgrown (about ${words} words). Should it be pruned? I can split it into 3 seeds, one per section.`;
+    } else if (stage === "bloomed" && since > 30) {
+      condition = "gone-to-seed";
+      message = `Everything in ${name} has bloomed. Compost it to keep the garden tidy?`;
+    } else if (open && since > 7) {
+      condition = "thirsty";
+      message = `You haven't watered ${name} in ${Math.round(since)} days. It still has ${open} open sprout${open > 1 ? "s" : ""}. Give it some attention, or let it rest?`;
+    }
+    plants.push({
+      id: s.id, title: s.title, plot: s.plot, bed: s.bed, stage, condition,
+      sunlight: Math.max(0, 1 - visit / 14), water: Math.max(0, 1 - since / 21),
+      open_sprouts: open, done_sprouts: done, overdue_sprouts: 0,
+      days_since_edit: since, days_since_visit: visit, reasons: message ? [message] : [],
+    });
+    if (message && !SNOOZED.has(s.id)) {
+      const actions: NudgeAction[] =
+        condition === "overgrown" ? ["open", "prune-split", "snooze"]
+        : condition === "gone-to-seed" ? ["compost", "snooze"]
+        : condition === "thirsty" ? ["open", "snooze"]
+        : ["open", "compost", "snooze"];
+      nudges.push({ seed_id: s.id, condition, message, actions });
+    }
+  }
+  const rank: Condition[] = ["rotting", "wilting", "overgrown", "thirsty", "gone-to-seed"];
+  nudges.sort((a, b) => rank.indexOf(a.condition) - rank.indexOf(b.condition));
+  return { plants, nudges };
 }

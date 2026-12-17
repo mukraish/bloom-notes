@@ -8,6 +8,7 @@ use crate::health::DUPLICATE_MARKER;
 use crate::index;
 use crate::model::*;
 use crate::ollama::Ollama;
+use crate::persona::Persona;
 use crate::{secrets, sync, text};
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -191,9 +192,14 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
     Ok(())
 }
 
-const GARDENER_SYSTEM: &str = "You are the Gardener inside Bloom Notes, a note-taking app. Notes are called seeds. \
-Seeds are organized into beds (like folders), and beds are grouped into plots (areas of work). \
-You read one seed and return JSON only. Be conservative: prefer existing beds, and never invent facts.";
+fn gardener_system(persona: Persona) -> String {
+    format!(
+        "You are the Gardener inside Bloom Notes, a note-taking app. Notes are called seeds. \
+         Seeds are organized into beds (like folders), and beds are grouped into plots (areas). \
+         You read one seed and return JSON only. Be conservative: prefer existing beds, and never invent facts.\n\n{}",
+        persona.guide().guidance
+    )
+}
 
 async fn classify(
     app: &App,
@@ -202,6 +208,8 @@ async fn classify(
     seed: &Seed,
     needs_bed: bool,
 ) -> Result<(Option<(String, String, BedMeta)>, Vec<String>, Vec<SuggestedSprout>)> {
+    let persona = app.almanac().persona;
+    let guide = persona.guide();
     let beds = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
         app.beds_with_meta(&garden)?
@@ -237,7 +245,7 @@ async fn classify(
             "new_bed": {
                 "type": "object",
                 "properties": {
-                    "plot": { "type": "string", "enum": ["projects", "topics", "people", "ideas"] },
+                    "plot": { "type": "string", "enum": guide.plots },
                     "title": { "type": "string" },
                     "kind": { "type": "string", "enum": ["project", "topic"] },
                     "description": { "type": "string" }
@@ -248,7 +256,7 @@ async fn classify(
         },
         "required": ["bed", "markers", "action_items"]
     });
-    let v = o.chat_json(model, GARDENER_SYSTEM, &prompt, schema).await?;
+    let v = o.chat_json(model, &gardener_system(persona), &prompt, schema).await?;
     Ok((parse_placement(&v, &beds, needs_bed), parse_markers(&v), parse_actions(&v, &seed.body)))
 }
 
@@ -333,13 +341,16 @@ pub async fn harvest(app: &App, days: i64) -> Result<Seed> {
             }
         }
         let a = app.almanac();
+        let guide = a.persona.guide();
+        let sections = guide.harvest_sections.iter().map(|h| format!("`## {h}`")).collect::<Vec<_>>().join(", ");
         let prompt = format!(
-            "Here are my notes from the last {days} days:\n{material}\n\nWrite my harvest in Markdown with these sections: \
-             `## Highlights` (3-6 bullets), `## Decisions`, `## Open questions`, `## People` (who came up and why), `## Themes`. \
-             Be specific and brief. Only use what is in the notes. Leave a section out if it would be empty. Don't add a title."
+            "Here are my notes from the last {days} days:\n{material}\n\nWrite {} in Markdown with these sections: {sections}. \
+             Use 3-6 bullets per section. Be specific and brief. Only use what is in the notes. \
+             Leave a section out if it would be empty. Don't add a title.",
+            guide.harvest_voice
         );
         ollama(app)
-            .chat_text(&a.chat_model, "You are the Gardener in Bloom Notes. You write short, concrete weekly summaries of someone's notes.", &prompt)
+            .chat_text(&a.chat_model, &format!("You are the Gardener in Bloom Notes. {}", guide.guidance), &prompt)
             .await
             .unwrap_or_default()
     } else {

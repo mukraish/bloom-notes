@@ -83,6 +83,16 @@ export function Almanac({ onClose, onSaved }: { onClose: () => void; onSaved: (a
 
         <div className="dialog-body">
           <h3>Garden</h3>
+          <label className="field">
+            <span>What kind of garden is this?</span>
+            <select value={form.persona} onChange={(e) => set("persona", e.target.value as AlmanacT["persona"])}>
+              <option value="business">Business: meetings, 1:1s, projects, decisions</option>
+              <option value="life" disabled>
+                Life: journal, workouts, food, events (coming soon)
+              </option>
+            </select>
+            <small className="muted">The Gardener organizes seeds, picks plots and writes harvests to suit this.</small>
+          </label>
           {text("garden_path", "Garden folder", "~/BloomGarden", "Your seeds live here as Markdown files.")}
 
           <h3>Gardener (local LLM via Ollama)</h3>

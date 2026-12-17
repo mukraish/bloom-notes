@@ -9,6 +9,7 @@ mod health;
 mod index;
 mod model;
 mod ollama;
+mod persona;
 mod roots;
 mod secrets;
 mod sync;

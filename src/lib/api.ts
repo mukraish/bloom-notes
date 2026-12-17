@@ -6,6 +6,7 @@ import type {
   Almanac,
   BedRef,
   CalendarEvent,
+  GardenViewData,
   ConfluencePage,
   GardenerStatus,
   GardenTree,
@@ -55,6 +56,12 @@ export const api = {
     call<void>("toggle_sprout", { seedId, line, done }),
   acceptSuggestedSprout: (id: string, index: number) =>
     call<Seed>("accept_suggested_sprout", { id, index }),
+
+  // The Garden view and its nudges
+  gardenView: () => call<GardenViewData>("garden_view"),
+  snooze: (id: string, days: number) => call<void>("snooze_seed", { id, days }),
+  pruneSplit: (id: string) => call<Seed[]>("prune_split", { id }),
+  pruneBloomed: (id: string) => call<Seed>("prune_bloomed", { id }),
 
   // Roots (outside tools)
   currentEvent: () => call<CalendarEvent | null>("current_event"),
