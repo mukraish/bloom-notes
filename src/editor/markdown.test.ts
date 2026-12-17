@@ -42,6 +42,12 @@ describe("markdown round trip", () => {
     it(name, () => expect(roundTrip(md)).toBe(md));
   }
 
+  it("keeps checkboxes when a task list follows a bullet list", () => {
+    const md = "- blocked on auth\n\n- [ ] send the doc\n- [x] book the offsite\n";
+    expect(roundTrip(md)).toBe(md);
+    expect(roundTrip(roundTrip(md))).toBe(md);
+  });
+
   it("leaves an empty doc empty", () => expect(roundTrip("")).toBe(""));
 
   it("turns Slack-only checkbox shorthand into GFM", () => {

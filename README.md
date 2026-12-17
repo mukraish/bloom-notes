@@ -67,21 +67,39 @@ Chips are stored as ordinary Markdown links, so files read fine on GitHub:
 3. **Your edits always win.** The Gardener only changes its own fields
    (bed, markers, vines, suggestions), never your words.
 
-## The Garden view
+## The Garden view: a farm of ideas
 
-🌻 **Garden** shows every seed as a plant in its bed.
+🌻 **Garden** shows your whole garden as one animated farm. Each plot is a
+fenced field with a signpost, and each bed is a row marked by a plaque.
 
-- **Growth:** seed → seedling → sprouting → growing → budding → bloomed, from
-  how much is written and how many of its sprouts are done.
-- **Sunlight:** opening a seed lights it up; the glow fades over two weeks.
-- **Water:** editing a seed waters it; the soil dries over three weeks.
-- **Health:** *thirsty* (open sprouts, a week without edits), *wilting* (three
-  weeks, or overdue sprouts), *rotting* (two months, or long overdue),
-  *overgrown* (very long, cluttered with finished sprouts, or a likely
-  duplicate), *gone to seed* (all done), *dormant* (resting, nothing to do).
+- **Above and below ground:** flourishing seeds stand tall above ground. New
+  ones grow underground as a seed, then a bulb with roots, and break the
+  surface as you add to them.
+- **Colour means attention:** a plant fades from green to brown the longer it
+  goes without a visit or an edit. Opening a seed gives it sunlight (a warm
+  shimmer) and editing waters it (a little rain cloud), which turns it green
+  again.
+- **Flowers and fruit:** a seed buds when half its sprouts are done and
+  blooms when they all are, and each finished sprout hangs on it as fruit.
+- **Health:**
+  - *Thirsty*: open sprouts, no edits for a week.
+  - *Wilting*: drooping and brown, after three weeks or with overdue sprouts.
+  - *Rotting*: grows a toadstool and drops leaves, after two months or with
+    long-overdue sprouts.
+  - *Overgrown*: tangled vines and weeds, when a seed is very long, cluttered
+    with finished sprouts, or a likely duplicate.
+  - *Gone to seed*: everything is done and it turns into a dandelion.
+- **Things move:** plants sway, butterflies visit flowers, clouds drift, and a
+  worm crosses the soil. Motion turns off if your Mac's "Reduce motion"
+  setting is on.
 
-**Nudges** sit at the top of the Garden view, and once a day as a desktop
-notification. Each has one-click actions:
+Click a plant for its card: stage, health, sunlight and water meters, fruit
+count, and what to do. The scroll wheel pans across a large farm. Filter by
+**Needs attention** or **Flourishing** to dim the rest.
+
+**Nudges.** Plants that need you carry a bouncing ❗. The **To tend** quest
+log beside the farm lists each nudge with one-click actions, and once a day
+a desktop notification sums them up:
 
 > You haven't watered “Vendor contract renewal” in a month. It's wilting with
 > 3 open sprouts. Should it get some sunlight, or be pulled from the garden?
@@ -89,8 +107,12 @@ notification. Each has one-click actions:
 > “Architecture notes” is overgrown (about 2,400 words). Should it be pruned?
 > I can split it into 3 seeds, one per section.
 
-Actions include opening the seed, composting it, pruning it into one seed per
-`##` section, clearing finished sprouts, and snoozing the nudge for a week.
+The actions are:
+- *Give it sunlight*: open the seed.
+- *Pull it*: compost it.
+- *Prune into sections*: split it into one seed per `##` heading.
+- *Pick the fruit*: clear its finished sprouts.
+- *Later*: snooze the nudge for a week.
 
 ## Garden personas
 
@@ -160,7 +182,7 @@ cd src-tauri && cargo test   # backend tests
 | Where | What |
 |---|---|
 | `src/editor/` | The Seedbed editor: TipTap extensions, chips, `/` commands, Markdown conversion |
-| `src/components/` | Sidebar, Soil panel, Garden view, Sprouts, Forage, Almanac |
+| `src/components/` | Sidebar, Soil panel, the farm (`FarmScene.tsx`, `GardenView.tsx`), Sprouts, Forage, Almanac |
 | `src/lib/mock.ts` | The in-browser stand-in backend used by `npm run dev` |
 | `src-tauri/src/garden.rs` | Seed files on disk |
 | `src-tauri/src/index.rs` | SQLite search, sprouts, people, embeddings |

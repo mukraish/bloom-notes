@@ -60,19 +60,36 @@ function convertChips(doc: Document) {
 function convertTaskLists(doc: Document) {
   for (const ul of Array.from(doc.querySelectorAll("ul"))) {
     const items = Array.from(ul.children).filter((c) => c.tagName === "LI");
-    const boxes = items.map(findLeadingCheckbox);
-    if (items.length === 0 || boxes.some((b) => !b)) continue;
-    ul.setAttribute("data-type", "taskList");
-    items.forEach((li, i) => {
-      const box = boxes[i]!;
-      li.setAttribute("data-type", "taskItem");
-      li.setAttribute("data-checked", box.hasAttribute("checked") ? "true" : "false");
-      const next = box.nextSibling;
-      box.remove();
-      if (next && next.nodeType === Node.TEXT_NODE) {
-        next.textContent = (next.textContent ?? "").replace(/^\s+/, "");
-      }
+    if (!items.some(findLeadingCheckbox)) continue;
+    // Markdown merges a bullet list and a task list separated by a blank line
+    // into one list. Split it into runs so no checkbox is lost.
+    const runs: { task: boolean; items: Element[] }[] = [];
+    for (const li of items) {
+      const task = Boolean(findLeadingCheckbox(li));
+      if (runs.length && runs[runs.length - 1].task === task) runs[runs.length - 1].items.push(li);
+      else runs.push({ task, items: [li] });
+    }
+    const lists = runs.map((run) => {
+      const list = doc.createElement("ul");
+      for (const li of run.items) list.appendChild(li);
+      if (run.task) markTaskList(list, run.items);
+      return list;
     });
+    ul.replaceWith(...lists);
+  }
+}
+
+function markTaskList(ul: Element, items: Element[]) {
+  ul.setAttribute("data-type", "taskList");
+  for (const li of items) {
+    const box = findLeadingCheckbox(li)!;
+    li.setAttribute("data-type", "taskItem");
+    li.setAttribute("data-checked", box.hasAttribute("checked") ? "true" : "false");
+    const next = box.nextSibling;
+    box.remove();
+    if (next && next.nodeType === Node.TEXT_NODE) {
+      next.textContent = (next.textContent ?? "").replace(/^\s+/, "");
+    }
   }
 }
 

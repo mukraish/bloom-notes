@@ -1,47 +1,43 @@
-// The Garden: every seed drawn as a plant in its bed, with the Gardener's
-// nudges about the ones that need you.
+// The Garden page: the farm scene, a quest log of plants that need you, and
+// a card for whichever plant you click.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { Condition, GardenTree, GardenViewData, Nudge, NudgeAction, Plant, Stage } from "../lib/types";
-import { PlantSprite } from "./PlantSprite";
+import { FarmScene, vitality, type Field } from "./FarmScene";
 
-const CONDITIONS: { id: Condition; label: string; hint: string }[] = [
-  { id: "thriving", label: "Thriving", hint: "Looked after recently" },
-  { id: "thirsty", label: "Thirsty", hint: "Open sprouts, not edited in a week" },
-  { id: "wilting", label: "Wilting", hint: "Open sprouts, untouched for 3 weeks, or overdue" },
-  { id: "rotting", label: "Rotting", hint: "Untouched for 2 months, or long overdue" },
-  { id: "overgrown", label: "Overgrown", hint: "Too long, cluttered, or a duplicate: needs pruning" },
-  { id: "gone-to-seed", label: "Gone to seed", hint: "All done: ready to compost" },
-  { id: "dormant", label: "Dormant", hint: "Resting; nothing to do" },
-];
+const CONDITION_LABEL: Record<Condition, string> = {
+  thriving: "Thriving",
+  thirsty: "Thirsty",
+  wilting: "Wilting",
+  rotting: "Rotting",
+  overgrown: "Overgrown",
+  "gone-to-seed": "Gone to seed",
+  dormant: "Dormant",
+};
 
 const STAGE_LABEL: Record<Stage, string> = {
-  seed: "Seed",
-  seedling: "Seedling",
+  seed: "Seed (underground)",
+  seedling: "Seedling (underground)",
   sprouting: "Sprouting",
   growing: "Growing",
   budding: "Budding",
   bloomed: "Bloomed",
 };
 
+const STAGE_ORDER: Stage[] = ["bloomed", "budding", "growing", "sprouting", "seedling", "seed"];
+
 const ACTION_LABEL: Record<NudgeAction, string> = {
   open: "☀️ Give it sunlight",
   compost: "🍂 Pull it",
   "prune-split": "✂️ Prune into sections",
-  "prune-bloomed": "✂️ Clear finished sprouts",
-  snooze: "Remind me next week",
+  "prune-bloomed": "🧺 Pick the fruit",
+  snooze: "Later",
 };
 
-function hueFor(key: string) {
-  let h = 0;
-  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return h;
-}
-
-function days(n: number) {
-  const d = Math.round(n);
-  return d === 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
+function ago(days: number) {
+  const d = Math.round(days);
+  return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : `${Math.round(d / 30)} months ago`;
 }
 
 interface Props {
@@ -53,46 +49,79 @@ interface Props {
 
 export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
   const [data, setData] = useState<GardenViewData | null>(null);
-  const [filter, setFilter] = useState<Condition | null>(null);
-  const [arrange, setArrange] = useState<"beds" | "health">("beds");
+  const [filter, setFilter] = useState<"all" | "attention" | "thriving">("all");
+  const [picked, setPicked] = useState<Plant | null>(null);
+  const [hover, setHover] = useState<{ p: Plant; x: number; y: number } | null>(null);
+  const [logOpen, setLogOpen] = useState(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [aspect, setAspect] = useState(2);
 
-  const load = () => api.gardenView().then(setData).catch((e) => notify(`Couldn't read the garden: ${e}`));
+  // The scene fills the height; work out how wide it must be to fill the width too.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setAspect(el.clientWidth / Math.max(el.clientHeight, 1)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [data === null]);
+
+  const load = () => api.gardenView().then(setData).catch((e) => notify(`Couldn't walk the garden: ${e}`));
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree]);
 
-  const titles = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of tree?.plots ?? []) for (const b of p.beds) m.set(`${p.slug}/${b.slug}`, b.title);
-    return m;
-  }, [tree]);
+  const nudges = useMemo(() => new Map((data?.nudges ?? []).map((n) => [n.seed_id, n])), [data]);
+
+  const fields: Field[] = useMemo(() => {
+    if (!data) return [];
+    const byPlot = new Map<string, Map<string, Plant[]>>();
+    for (const p of data.plants) {
+      const plot = p.bed ? (p.plot ?? "topics") : "nursery";
+      const bed = p.bed ?? "seedbed";
+      if (!byPlot.has(plot)) byPlot.set(plot, new Map());
+      byPlot.get(plot)!.set(bed, [...(byPlot.get(plot)!.get(bed) ?? []), p]);
+    }
+    const bedTitle = (plot: string, bed: string) =>
+      tree?.plots.find((x) => x.slug === plot)?.beds.find((b) => b.slug === bed)?.title ?? bed.replace(/-/g, " ");
+    const plotTitle = (plot: string) =>
+      plot === "nursery" ? "Nursery" : (tree?.plots.find((x) => x.slug === plot)?.title ?? plot.replace(/-/g, " "));
+    const out: Field[] = [...byPlot.entries()].map(([plot, beds]) => ({
+      key: plot,
+      title: plotTitle(plot),
+      beds: [...beds.entries()].map(([bed, plants]) => ({
+        key: bed,
+        title: plot === "nursery" ? "Not sorted yet" : bedTitle(plot, bed),
+        plants: [...plants].sort((a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage)),
+      })),
+    }));
+    // The nursery sits at the far end.
+    return out.sort((a, b) => (a.key === "nursery" ? 1 : b.key === "nursery" ? -1 : 0));
+  }, [data, tree]);
 
   if (!data) return <div className="page muted">Walking the garden…</div>;
 
-  const plants = data.plants.filter((p) => !filter || p.condition === filter);
-  const counts = new Map<Condition, number>();
-  for (const p of data.plants) counts.set(p.condition, (counts.get(p.condition) ?? 0) + 1);
+  const needsYou = (p: Plant) => vitality(p) < 0.5 || nudges.has(p.id);
+  const dimmed = (p: Plant) => (filter === "attention" ? !needsYou(p) : filter === "thriving" ? needsYou(p) : false);
 
-  const act = async (n: Nudge, action: NudgeAction) => {
+  const act = async (n: Nudge | undefined, id: string, action: NudgeAction) => {
     try {
-      if (action === "open") return onOpen(n.seed_id);
+      if (action === "open") return onOpen(id);
       if (action === "compost") {
-        await api.compostSeed(n.seed_id);
+        await api.compostSeed(id);
         notify("Pulled from the garden. It's in 🍂 Compost if you need it.");
       }
       if (action === "snooze") {
-        await api.snooze(n.seed_id, 7);
+        await api.snooze(id, 7);
         notify("I'll remind you next week.");
       }
-      if (action === "prune-split") {
-        const parts = await api.pruneSplit(n.seed_id);
-        notify(`Pruned into ${parts.length} seeds.`);
-      }
+      if (action === "prune-split") notify(`Pruned into ${(await api.pruneSplit(id)).length} seeds.`);
       if (action === "prune-bloomed") {
-        await api.pruneBloomed(n.seed_id);
-        notify("Cleared the finished sprouts. Git history keeps them.");
+        await api.pruneBloomed(id);
+        notify("Picked the fruit: finished sprouts cleared (git history keeps them).");
       }
+      void n;
+      setPicked(null);
       onChanged();
       load();
     } catch (e) {
@@ -100,134 +129,153 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
     }
   };
 
-  // Group plants by plot and bed, or by condition.
-  type Group = { key: string; title: string; subtitle?: string; plants: Plant[] };
-  const groups: Group[] = [];
-  if (arrange === "beds") {
-    const byPlot = new Map<string, Map<string, Plant[]>>();
-    for (const p of plants) {
-      const plot = p.bed ? (p.plot ?? "topics") : "seedbed";
-      const bed = p.bed ?? "seedbed";
-      if (!byPlot.has(plot)) byPlot.set(plot, new Map());
-      const beds = byPlot.get(plot)!;
-      beds.set(bed, [...(beds.get(bed) ?? []), p]);
-    }
-    for (const [plot, beds] of byPlot) {
-      for (const [bed, list] of beds) {
-        groups.push({
-          key: `${plot}/${bed}`,
-          title: bed === "seedbed" ? "Seedbed" : (titles.get(`${plot}/${bed}`) ?? bed),
-          subtitle: bed === "seedbed" ? "Waiting to be sorted" : tree?.plots.find((x) => x.slug === plot)?.title,
-          plants: list,
-        });
-      }
-    }
-  } else {
-    for (const c of CONDITIONS) {
-      const list = plants.filter((p) => p.condition === c.id);
-      if (list.length) groups.push({ key: c.id, title: c.label, subtitle: c.hint, plants: list });
-    }
-  }
+  const total = data.plants.length;
+  const attention = data.plants.filter(needsYou).length;
+  const fruit = data.plants.reduce((n, p) => n + p.done_sprouts, 0);
+  const flowers = data.plants.filter((p) => p.stage === "bloomed").length;
+  const pickedNudge = picked ? nudges.get(picked.id) : undefined;
 
   return (
-    <div className="page garden-page">
-      <div className="page-head">
-        <div>
+    <div className="farm-page">
+      <div className="farm-hud">
+        <div className="farm-hud-title">
           <h1>🌻 Garden</h1>
-          <p className="muted">
-            Every seed is a plant. Opening one gives it sunlight; editing waters it. Finished sprouts make it bloom.
-          </p>
+          <div className="farm-stats">
+            <span title="Seeds in the garden">🌱 {total}</span>
+            <span title="Bloomed seeds">🌸 {flowers}</span>
+            <span title="Finished sprouts (fruit)">🍎 {fruit}</span>
+            <span title="Plants that need you" className={attention ? "warn" : ""}>
+              🟤 {attention}
+            </span>
+          </div>
         </div>
         <div className="segmented">
-          <button className={arrange === "beds" ? "on" : ""} onClick={() => setArrange("beds")}>
-            By bed
-          </button>
-          <button className={arrange === "health" ? "on" : ""} onClick={() => setArrange("health")}>
-            By health
-          </button>
+          {(["all", "attention", "thriving"] as const).map((f) => (
+            <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+              {f === "all" ? "Everything" : f === "attention" ? "Needs attention" : "Flourishing"}
+            </button>
+          ))}
         </div>
       </div>
 
-      {data.nudges.length > 0 && (
-        <section className="nudges">
-          <h2>🪴 Needs tending ({data.nudges.length})</h2>
-          {data.nudges.slice(0, 6).map((n) => {
-            const plant = data.plants.find((p) => p.id === n.seed_id);
-            return (
-              <div key={n.seed_id} className={`nudge nudge-${n.condition}`}>
-                {plant && (
-                  <PlantSprite stage={plant.stage} condition={plant.condition} sunlight={plant.sunlight} water={plant.water} hue={hueFor(plant.bed ?? "")} size={40} />
-                )}
-                <div className="nudge-body">
+      <div className="farm-stage">
+        <div
+          className="farm-scroll"
+          ref={scrollRef}
+          onWheel={(e) => {
+            // A plain scroll wheel pans across the farm.
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+          }}
+        >
+          {total === 0 ? (
+            <div className="farm-empty">Nothing planted yet. Start a seed and it will sprout here.</div>
+          ) : (
+            <FarmScene
+              fields={fields}
+              nudges={nudges}
+              highlight={picked?.id ?? null}
+              dimmed={dimmed}
+              onPick={(p) => setPicked(p)}
+              onHover={(p, x, y) => setHover(p ? { p, x, y } : null)}
+              aspect={aspect}
+            />
+          )}
+        </div>
+
+        <aside className={`quest-log ${logOpen ? "open" : ""}`}>
+          <button className="quest-toggle" onClick={() => setLogOpen(!logOpen)}>
+            🪴 To tend {data.nudges.length > 0 && <span className="count attention">{data.nudges.length}</span>}
+          </button>
+          {logOpen && (
+            <div className="quest-list">
+              {data.nudges.length === 0 && <p className="muted">Everything's thriving. Nice work, gardener.</p>}
+              {data.nudges.map((n) => (
+                <div key={n.seed_id} className={`quest quest-${n.condition}`} onMouseEnter={() => setPicked(data.plants.find((p) => p.id === n.seed_id) ?? null)}>
                   <p>{n.message}</p>
                   <div className="nudge-actions">
                     {n.actions.map((a) => (
-                      <button key={a} className={a === "snooze" ? "ghost small" : "small"} onClick={() => act(n, a)}>
+                      <button key={a} className={a === "snooze" ? "ghost small" : "small"} onClick={() => act(n, n.seed_id, a)}>
                         {ACTION_LABEL[a]}
                       </button>
                     ))}
-                    {n.other_id && (
-                      <button className="ghost small" onClick={() => onOpen(n.other_id!)}>
-                        Open the other one
-                      </button>
-                    )}
                   </div>
                 </div>
-              </div>
-            );
-          })}
-          {data.nudges.length > 6 && <p className="muted small-text">…and {data.nudges.length - 6} more. Filter by health below to see them.</p>}
-        </section>
-      )}
-
-      <div className="legend">
-        <button className={!filter ? "legend-item on" : "legend-item"} onClick={() => setFilter(null)}>
-          All · {data.plants.length}
-        </button>
-        {CONDITIONS.filter((c) => counts.get(c.id)).map((c) => (
-          <button
-            key={c.id}
-            title={c.hint}
-            className={filter === c.id ? "legend-item on" : "legend-item"}
-            onClick={() => setFilter(filter === c.id ? null : c.id)}
-          >
-            <span className={`dot dot-${c.id}`} /> {c.label} · {counts.get(c.id)}
-          </button>
-        ))}
-      </div>
-
-      {data.plants.length === 0 && <p className="muted">Nothing planted yet. Start a seed and it will appear here.</p>}
-
-      <div className="beds-grid">
-        {groups.map((g) => (
-          <div key={g.key} className={`garden-bed ${g.key === "seedbed/seedbed" ? "nursery" : ""}`}>
-            <div className="garden-bed-head">
-              <strong>{g.title}</strong>
-              {g.subtitle && <span className="muted small-text">{g.subtitle}</span>}
-            </div>
-            <div className="garden-soil">
-              {g.plants.map((p) => (
-                <button
-                  key={p.id}
-                  className={`plant plant-${p.condition}`}
-                  onClick={() => onOpen(p.id)}
-                  title={[
-                    p.title || "Untitled seed",
-                    `${STAGE_LABEL[p.stage]} · ${CONDITIONS.find((c) => c.id === p.condition)?.label}`,
-                    p.open_sprouts + p.done_sprouts > 0 ? `Sprouts: ${p.done_sprouts}/${p.open_sprouts + p.done_sprouts} done` : "",
-                    `Watered ${days(p.days_since_edit)} · Sunlight ${days(p.days_since_visit)}`,
-                    ...p.reasons,
-                  ]
-                    .filter(Boolean)
-                    .join("\n")}
-                >
-                  <PlantSprite stage={p.stage} condition={p.condition} sunlight={p.sunlight} water={p.water} hue={hueFor(p.bed ?? "")} />
-                  <span className="plant-label">{p.title || "Untitled"}</span>
-                </button>
               ))}
             </div>
+          )}
+        </aside>
+
+        {picked && (
+          <div className="plant-card">
+            <button className="ghost small close" onClick={() => setPicked(null)}>
+              ✕
+            </button>
+            <h3 className="plant-card-title">{picked.title || "Untitled seed"}</h3>
+            <div className="plant-card-meta">
+              <span className="pill">{STAGE_LABEL[picked.stage]}</span>
+              <span className={`pill cond cond-${picked.condition}`}>{CONDITION_LABEL[picked.condition]}</span>
+            </div>
+            <div className="meters">
+              <Meter label="☀️ Sunlight" value={picked.sunlight} hint={`opened ${ago(picked.days_since_visit)}`} />
+              <Meter label="💧 Water" value={picked.water} hint={`edited ${ago(picked.days_since_edit)}`} />
+            </div>
+            {picked.open_sprouts + picked.done_sprouts > 0 && (
+              <p className="small-text">
+                🍎 {picked.done_sprouts} fruit · 🌱 {picked.open_sprouts} still growing
+                {picked.overdue_sprouts > 0 && ` · ⏰ ${picked.overdue_sprouts} overdue`}
+              </p>
+            )}
+            {pickedNudge && <p className="plant-card-nudge">{pickedNudge.message}</p>}
+            <div className="nudge-actions">
+              {(pickedNudge?.actions ?? ["open"]).map((a) => (
+                <button key={a} className={a === "snooze" ? "ghost small" : "small"} onClick={() => act(pickedNudge, picked.id, a)}>
+                  {ACTION_LABEL[a]}
+                </button>
+              ))}
+              {!pickedNudge && (
+                <button className="ghost small" onClick={() => act(undefined, picked.id, "compost")}>
+                  {ACTION_LABEL.compost}
+                </button>
+              )}
+            </div>
           </div>
-        ))}
+        )}
+
+        {hover && !picked && (
+          <div className="farm-tooltip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+            <strong>{hover.p.title || "Untitled seed"}</strong>
+            <span>
+              {STAGE_LABEL[hover.p.stage]} · {CONDITION_LABEL[hover.p.condition]}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="farm-legend">
+        <span>
+          <i className="swatch" style={{ background: "#4fae5c" }} /> recently looked after
+        </span>
+        <span>
+          <i className="swatch" style={{ background: "#b39a3e" }} /> getting dry
+        </span>
+        <span>
+          <i className="swatch" style={{ background: "#8a5a2b" }} /> needs attention
+        </span>
+        <span>Underground: new seeds still taking root · 🌸 bloomed · 🍎 a finished sprout · ❗ the Gardener has a suggestion</span>
+      </div>
+    </div>
+  );
+}
+
+function Meter({ label, value, hint }: { label: string; value: number; hint: string }) {
+  return (
+    <div className="meter">
+      <div className="meter-label">
+        <span>{label}</span>
+        <span className="muted">{hint}</span>
+      </div>
+      <div className="meter-bar">
+        <div style={{ width: `${Math.round(value * 100)}%` }} />
       </div>
     </div>
   );
