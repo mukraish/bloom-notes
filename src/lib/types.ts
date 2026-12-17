@@ -138,10 +138,10 @@ export interface BedRef {
   plot: string;
 }
 
-/** Almanac: app settings. Secrets are never stored here, only in the Keychain. */
 /** What kind of garden this is. It shapes how the Gardener organizes it. */
 export type Persona = "business" | "life";
 
+/** Almanac: app settings. Secrets are never stored here, only in the Keychain. */
 export interface Almanac {
   persona: Persona;
   garden_path: string;
