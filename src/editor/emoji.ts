@@ -1,0 +1,22 @@
+// The Slack shortcodes people actually type. `:name:` becomes the emoji.
+export const EMOJI: Record<string, string> = {
+  "+1": "👍", thumbsup: "👍", "-1": "👎", thumbsdown: "👎", ok_hand: "👌", clap: "👏",
+  pray: "🙏", wave: "👋", muscle: "💪", raised_hands: "🙌", point_right: "👉", eyes: "👀",
+  smile: "😄", grin: "😁", joy: "😂", sweat_smile: "😅", wink: "😉", thinking: "🤔",
+  thinking_face: "🤔", slightly_smiling_face: "🙂", upside_down_face: "🙃", neutral_face: "😐",
+  confused: "😕", disappointed: "😞", cry: "😢", scream: "😱", rage: "😡", exploding_head: "🤯",
+  facepalm: "🤦", shrug: "🤷", heart: "❤️", broken_heart: "💔", fire: "🔥", tada: "🎉",
+  sparkles: "✨", star: "⭐", rocket: "🚀", bulb: "💡", warning: "⚠️", rotating_light: "🚨",
+  x: "❌", white_check_mark: "✅", heavy_check_mark: "✔️", check: "✅", question: "❓",
+  exclamation: "❗", no_entry: "⛔", construction: "🚧", bug: "🐛", memo: "📝", pencil: "✏️",
+  pushpin: "📌", calendar: "📅", date: "📅", clock: "🕐", hourglass: "⏳", alarm_clock: "⏰",
+  chart: "📈", chart_with_upwards_trend: "📈", chart_with_downwards_trend: "📉", moneybag: "💰",
+  dart: "🎯", trophy: "🏆", gift: "🎁", lock: "🔒", key: "🔑", link: "🔗", mag: "🔍",
+  email: "📧", phone: "📱", computer: "💻", gear: "⚙️", wrench: "🔧", hammer: "🔨",
+  package: "📦", books: "📚", book: "📖", seedling: "🌱", herb: "🌿", blossom: "🌼",
+  cherry_blossom: "🌸", sunflower: "🌻", tulip: "🌷", rose: "🌹", hibiscus: "🌺", fallen_leaf: "🍂",
+  sun: "☀️", sunny: "☀️", cloud: "☁️", zap: "⚡", snowflake: "❄️", coffee: "☕", pizza: "🍕",
+  beers: "🍻", "100": "💯", heavy_plus_sign: "➕", arrow_right: "➡️", arrow_up: "⬆️", arrow_down: "⬇️",
+  red_circle: "🔴", large_green_circle: "🟢", large_yellow_circle: "🟡", large_blue_circle: "🔵",
+  speech_balloon: "💬", loudspeaker: "📢", mega: "📣", handshake: "🤝", brain: "🧠", ship: "🚢",
+};
