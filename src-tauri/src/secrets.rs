@@ -1,0 +1,42 @@
+//! Tokens live in the OS keychain (macOS Keychain, Windows Credential
+//! Manager, Linux Secret Service), never in files or the garden repo.
+
+use crate::error::Result;
+
+const SERVICE: &str = "bloom-notes";
+
+/// The only names the UI may write.
+pub const KNOWN: &[&str] = &[
+    "google_client_secret",
+    "google_refresh_token",
+    "jira_token",
+    "confluence_token",
+    "github_token",
+];
+
+fn entry(name: &str) -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new(SERVICE, name)?)
+}
+
+pub fn get(name: &str) -> Option<String> {
+    entry(name).ok()?.get_password().ok().filter(|s| !s.is_empty())
+}
+
+pub fn set(name: &str, value: &str) -> Result<()> {
+    if !KNOWN.contains(&name) {
+        crate::bail!("unknown secret {name}");
+    }
+    entry(name)?.set_password(value)?;
+    Ok(())
+}
+
+pub fn delete(name: &str) -> Result<()> {
+    match entry(name)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn has(name: &str) -> bool {
+    get(name).is_some()
+}
