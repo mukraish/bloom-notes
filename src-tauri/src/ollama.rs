@@ -1,4 +1,6 @@
-//! A small client for Ollama's local HTTP API: chat (with JSON output) and embeddings.
+//! A small client for Ollama's local HTTP API: chat (with JSON output) and
+//! embeddings. When the Almanac picks an online provider, chat goes there
+//! instead (see `cloud.rs`); embeddings always stay in Ollama.
 
 use crate::error::Result;
 use serde_json::{json, Value};
@@ -34,11 +36,18 @@ pub struct SpeedTest {
 pub struct Ollama {
     http: reqwest::Client,
     base: String,
+    /// Where chat goes instead, when the Gardener uses an online model.
+    cloud: Option<crate::cloud::Cloud>,
 }
 
 impl Ollama {
     pub fn new(http: reqwest::Client, base: &str) -> Ollama {
-        Ollama { http, base: base.trim_end_matches('/').to_string() }
+        Ollama { http, base: base.trim_end_matches('/').to_string(), cloud: None }
+    }
+
+    pub fn with_cloud(mut self, cloud: Option<crate::cloud::Cloud>) -> Ollama {
+        self.cloud = cloud;
+        self
     }
 
     pub async fn models(&self) -> Result<Vec<String>> {
@@ -59,6 +68,9 @@ impl Ollama {
 
     /// Asks the model for JSON matching `schema` (Ollama structured outputs).
     pub async fn chat_json(&self, model: &str, system: &str, user: &str, schema: Value) -> Result<Value> {
+        if let Some(c) = &self.cloud {
+            return crate::cloud::json_in(&c.chat(&self.http, model, system, user, Some(&schema)).await?);
+        }
         let body = json!({
             "model": model,
             "stream": false,
@@ -67,7 +79,7 @@ impl Ollama {
             // at length before every answer: many times slower, same result.
             "think": false,
             "keep_alive": "30m",
-            "options": { "temperature": 0.1 },
+            "options": options(0.1, system, user),
             "messages": [
                 { "role": "system", "content": system },
                 { "role": "user", "content": user }
@@ -87,12 +99,15 @@ impl Ollama {
             "{}\n\nAnswer in plain Markdown for a person to read: short sentences, a few bullets where they help. Never JSON, never code fences around the answer.",
             system.replace(" Return JSON only.", "")
         );
+        if let Some(c) = &self.cloud {
+            return Ok(prose(&c.chat(&self.http, model, &system, user, None).await?));
+        }
         let body = json!({
             "model": model,
             "stream": false,
             "think": false,
             "keep_alive": "30m",
-            "options": { "temperature": 0.3 },
+            "options": options(0.3, &system, user),
             "messages": [
                 { "role": "system", "content": system },
                 { "role": "user", "content": user }
@@ -102,6 +117,9 @@ impl Ollama {
         Ok(prose(v["message"]["content"].as_str().unwrap_or_default()))
     }
 
+    /// Ollama reads only the first few thousand tokens unless told otherwise,
+    /// so a long prompt (a whole year of notes) asks for a bigger window.
+    /// Short prompts keep the default, so the model isn't reloaded for them.
     async fn post_chat(&self, body: Value) -> Result<Value> {
         let _turn = TURN.lock().await;
         let model = body["model"].as_str().unwrap_or("the model").to_string();
@@ -151,6 +169,13 @@ impl Ollama {
     /// How long a model takes for a tiny job, in seconds, and how much of
     /// that was loading it into memory.
     pub async fn speed_test(&self, model: &str) -> Result<SpeedTest> {
+        if self.cloud.is_some() {
+            let start = std::time::Instant::now();
+            let schema = json!({ "type": "object", "properties": { "label": { "type": "string" } }, "required": ["label"] });
+            let v = self.chat_json(model, "You name things in one or two words.", "Give a one or two word label for a note about migrating the token service to the new platform.", schema).await?;
+            let seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+            return Ok(SpeedTest { seconds, load_seconds: 0.0, answer: v["label"].as_str().unwrap_or_default().to_string() });
+        }
         let _turn = TURN.lock().await;
         let body = json!({
             "model": model, "stream": false, "think": false, "keep_alive": "30m",
@@ -314,5 +339,15 @@ mod prose_tests {
         assert_eq!(prose("Plain words."), "Plain words.");
         let summary = prose("{\"summary\": {\"In short\": \"Roadmap notes\", \"What's happening\": [\"Build fruit stand\"]}}");
         assert!(summary.contains("Roadmap notes") && summary.contains("- Build fruit stand"), "{summary}");
+    }
+}
+
+/// Sampling options, with a context window big enough for the prompt.
+fn options(temperature: f64, system: &str, user: &str) -> Value {
+    let tokens = (system.len() + user.len()) / 3 + 1500;
+    if tokens <= 4096 {
+        json!({ "temperature": temperature })
+    } else {
+        json!({ "temperature": temperature, "num_ctx": tokens.next_power_of_two().clamp(8192, 32768) })
     }
 }

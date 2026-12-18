@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
 pub struct Index {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 const SCHEMA: &str = r#"
@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS sprouts (
   seed_id TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL, due TEXT,
   PRIMARY KEY (seed_id, line)
 );
+-- When each sprout bloomed. Kept apart from `sprouts` (rebuilt on every
+-- change) so the dates survive; keyed by text, since lines move.
+CREATE TABLE IF NOT EXISTS blooms (seed_id TEXT NOT NULL, text TEXT NOT NULL, done_on TEXT NOT NULL, PRIMARY KEY (seed_id, text));
 CREATE TABLE IF NOT EXISTS embeddings (id TEXT PRIMARY KEY, hash TEXT NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS people (
   key TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT, source TEXT, last_seen TEXT NOT NULL
@@ -38,6 +41,28 @@ CREATE TABLE IF NOT EXISTS activity (
   id TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, amount REAL NOT NULL,
   PRIMARY KEY (id, kind, day)
 );
+-- What the Gardener did for you, by local day: notes sorted, answers, tool runs…
+-- Kept across rebuilds: it isn't in the files.
+CREATE TABLE IF NOT EXISTS gardener_log (day TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, PRIMARY KEY (day, kind));
+-- When you write: one row per note per minute you saved it in (local time).
+-- Teaches Bloom your rhythm, and what you worked on each day.
+CREATE TABLE IF NOT EXISTS writing (id TEXT NOT NULL, day TEXT NOT NULL, minute INTEGER NOT NULL, PRIMARY KEY (id, day, minute));
+-- The last day each daily prompt (morning brief, wrap-up) was shown or done.
+CREATE TABLE IF NOT EXISTS prompts (kind TEXT PRIMARY KEY, day TEXT NOT NULL);
+-- When each automation last ran (local time).
+CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, at TEXT NOT NULL);
+-- What automations found, kept for From the Gardener until you deal with it.
+CREATE TABLE IF NOT EXISTS outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, automation TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, open TEXT, at TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS summary_views (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+-- Suggestions you said no to ("weed:dup:a:b"), so they don't come back.
+CREATE TABLE IF NOT EXISTS dismissed (key TEXT PRIMARY KEY, at TEXT NOT NULL);
+-- Ideas the Gardener had from your notes, and what you made of them.
+CREATE TABLE IF NOT EXISTS ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, step TEXT NOT NULL, sources TEXT NOT NULL, about TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', seed_id TEXT);
+-- What came out of transcribed meetings (never what was said), until you deal with it.
+CREATE TABLE IF NOT EXISTS meeting_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, seed_id TEXT NOT NULL, json TEXT NOT NULL, at TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+-- How you answer the Gardener's prompts ("shown", "opened", "done"), so it can
+-- move them to when you actually use them, and back off from ones you ignore.
+CREATE TABLE IF NOT EXISTS prompt_log (kind TEXT NOT NULL, day TEXT NOT NULL, minute INTEGER NOT NULL, action TEXT NOT NULL, PRIMARY KEY (kind, day, action));
 CREATE TABLE IF NOT EXISTS summaries (key TEXT PRIMARY KEY, text TEXT NOT NULL, generated TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reviews (key TEXT PRIMARY KEY, status TEXT NOT NULL, until TEXT);
 CREATE TABLE IF NOT EXISTS practice (key TEXT PRIMARY KEY, due TEXT NOT NULL, interval INTEGER NOT NULL, streak INTEGER NOT NULL, last TEXT, retired INTEGER NOT NULL DEFAULT 0);
@@ -111,7 +136,7 @@ impl Index {
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
         let tx = self.db.transaction()?;
-        for sql in ["DELETE FROM seeds WHERE id = ?1", "DELETE FROM seeds_fts WHERE id = ?1", "DELETE FROM sprouts WHERE seed_id = ?1", "DELETE FROM embeddings WHERE id = ?1"] {
+        for sql in ["DELETE FROM seeds WHERE id = ?1", "DELETE FROM seeds_fts WHERE id = ?1", "DELETE FROM sprouts WHERE seed_id = ?1", "DELETE FROM blooms WHERE seed_id = ?1", "DELETE FROM embeddings WHERE id = ?1"] {
             tx.execute(sql, [id])?;
         }
         tx.commit()?;
@@ -139,14 +164,18 @@ impl Index {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    pub fn sprouts(&self, include_done: bool) -> Result<Vec<Sprout>> {
+    /// Open sprouts, plus done ones when `include_done`: only those that
+    /// bloomed on or after `done_since` (YYYY-MM-DD) when that's given.
+    pub fn sprouts(&self, include_done: bool, done_since: Option<&str>) -> Result<Vec<Sprout>> {
         let mut stmt = self.db.prepare(
-            "SELECT p.seed_id, s.title, s.bed, p.line, p.text, p.done, p.due
+            "SELECT p.seed_id, s.title, s.bed, p.line, p.text, p.done, p.due, b.done_on
              FROM sprouts p JOIN seeds s ON s.id = p.seed_id
-             WHERE s.composted = 0 AND (s.plot IS NULL OR s.plot != 'harvests') AND (?1 OR p.done = 0)
+             LEFT JOIN blooms b ON b.seed_id = p.seed_id AND b.text = p.text
+             WHERE s.composted = 0 AND (s.plot IS NULL OR s.plot != 'harvests')
+               AND (p.done = 0 OR (?1 AND (?2 IS NULL OR b.done_on >= ?2)))
              ORDER BY s.updated DESC, p.line",
         )?;
-        let rows = stmt.query_map([include_done], |r| {
+        let rows = stmt.query_map(params![include_done, done_since], |r| {
             Ok(Sprout {
                 seed_id: r.get(0)?,
                 seed_title: r.get(1)?,
@@ -155,6 +184,7 @@ impl Index {
                 text: r.get(4)?,
                 done: r.get(5)?,
                 due: r.get(6)?,
+                done_on: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -407,9 +437,163 @@ impl Index {
             .map(|(t, g, h): (String, String, String)| (if key.starts_with("label:") { t } else { crate::ollama::prose(&t) }, g, h)))
     }
 
+    /// A summary's versions for each reader, as JSON.
+    pub fn views(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT json FROM summary_views WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn put_views(&self, key: &str, json: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO summary_views (key, json) VALUES (?1, ?2)", params![key, json])?;
+        Ok(())
+    }
+
     pub fn put_summary(&self, key: &str, text: &str, generated: &str, hash: &str) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO summaries (key, text, generated, hash) VALUES (?1, ?2, ?3, ?4)", params![key, text, generated, hash])?;
+        self.log_work("summary", 1.0)?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ your rhythm
+
+    /// Notes that you're writing in `id` right now.
+    pub fn record_writing(&self, id: &str) -> Result<()> {
+        let now = chrono::Local::now();
+        let minute = now.format("%H").to_string().parse::<i64>().unwrap_or(0) * 60 + now.format("%M").to_string().parse::<i64>().unwrap_or(0);
+        self.db.execute("INSERT OR IGNORE INTO writing (id, day, minute) VALUES (?1, ?2, ?3)", params![id, now.format("%Y-%m-%d").to_string(), minute])?;
+        Ok(())
+    }
+
+    /// Every (note, local time) you wrote at, since `since` (YYYY-MM-DD).
+    pub fn writing_since(&self, since: &str) -> Result<Vec<(String, chrono::NaiveDateTime)>> {
+        let mut stmt = self.db.prepare("SELECT id, day, minute FROM writing WHERE day >= ?1")?;
+        let rows = stmt.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|(id, day, m)| {
+                let d = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()?;
+                Some((id, d.and_hms_opt((m / 60) as u32, (m % 60) as u32, 0)?))
+            })
+            .collect())
+    }
+
+    pub fn last_run(&self, id: &str) -> Option<String> {
+        self.db.query_row("SELECT at FROM automation_runs WHERE id = ?1", [id], |r| r.get(0)).ok()
+    }
+
+    pub fn add_outcome(&self, automation: &str, title: &str, body: &str, open: Option<&serde_json::Value>) -> Result<()> {
+        let at = chrono::Local::now().to_rfc3339();
+        // A newer result from the same automation replaces an unread older one.
+        self.db.execute("UPDATE outcomes SET dismissed = 1 WHERE automation = ?1 AND dismissed = 0", [automation])?;
+        self.db.execute(
+            "INSERT INTO outcomes (automation, title, body, open, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![automation, title, body, open.map(|o| o.to_string()), at],
+        )?;
+        Ok(())
+    }
+
+    /// (id, automation, title, body, open, at, dismissed), newest first.
+    #[allow(clippy::type_complexity)]
+    pub fn outcomes(&self, limit: usize) -> Result<Vec<(i64, String, String, String, Option<String>, String, bool)>> {
+        let mut stmt = self.db.prepare("SELECT id, automation, title, body, open, at, dismissed FROM outcomes ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, i64>(6)? != 0)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn dismiss_outcome(&self, id: i64) -> Result<()> {
+        self.db.execute("UPDATE outcomes SET dismissed = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn dismiss(&self, key: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO dismissed (key, at) VALUES (?1, ?2)", params![key, chrono::Local::now().to_rfc3339()])?;
+        Ok(())
+    }
+
+    pub fn dismissed(&self) -> Result<std::collections::HashSet<String>> {
+        let mut stmt = self.db.prepare("SELECT key FROM dismissed")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_last_run(&self, id: &str) -> Result<()> {
+        let at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        self.db.execute("INSERT OR REPLACE INTO automation_runs (id, at) VALUES (?1, ?2)", params![id, at])?;
+        Ok(())
+    }
+
+    pub fn prompt_day(&self, kind: &str) -> Option<String> {
+        self.db.query_row("SELECT day FROM prompts WHERE kind = ?1", [kind], |r| r.get(0)).ok()
+    }
+
+    pub fn set_prompt_day(&self, kind: &str, day: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO prompts (kind, day) VALUES (?1, ?2)", params![kind, day])?;
+        Ok(())
+    }
+
+    /// Notes what you did with a prompt today: "shown", "opened" or "done".
+    pub fn log_prompt(&self, kind: &str, action: &str) -> Result<()> {
+        let now = chrono::Local::now();
+        let minute = now.format("%H").to_string().parse::<i64>().unwrap_or(0) * 60 + now.format("%M").to_string().parse::<i64>().unwrap_or(0);
+        self.db.execute(
+            "INSERT OR IGNORE INTO prompt_log (kind, day, minute, action) VALUES (?1, ?2, ?3, ?4)",
+            params![kind, now.format("%Y-%m-%d").to_string(), minute, action],
+        )?;
+        Ok(())
+    }
+
+    /// Each day's (day, minute, action) for a prompt, newest first.
+    pub fn prompt_history(&self, kind: &str) -> Result<Vec<(String, u32, String)>> {
+        let mut stmt = self.db.prepare("SELECT day, minute, action FROM prompt_log WHERE kind = ?1 ORDER BY day DESC LIMIT 200")?;
+        let rows = stmt.query_map([kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, String>(2)?)))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ------------------------------------------------------------ the Gardener's work
+
+    /// Counts a piece of the Gardener's work today ("sorted", "answer", "tool"…).
+    pub fn log_work(&self, kind: &str, amount: f32) -> Result<()> {
+        if amount <= 0.0 {
+            return Ok(());
+        }
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        self.db.execute(
+            "INSERT INTO gardener_log (day, kind, amount) VALUES (?1, ?2, ?3) ON CONFLICT (day, kind) DO UPDATE SET amount = amount + ?3",
+            params![day, kind, amount as f64],
+        )?;
+        Ok(())
+    }
+
+    pub fn work_log(&self) -> Result<Vec<crate::recap::WorkEntry>> {
+        let mut stmt = self.db.prepare("SELECT day, kind, amount FROM gardener_log ORDER BY day")?;
+        let rows = stmt.query_map([], |r| Ok(crate::recap::WorkEntry { day: r.get(0)?, kind: r.get(1)?, amount: r.get::<_, f64>(2)? as f32 }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Every day with any activity, oldest first.
+    pub fn all_activity(&self) -> Result<Vec<crate::recap::RecapDay>> {
+        let mut stmt = self.db.prepare(
+            "SELECT day, SUM(CASE WHEN kind = ?1 THEN amount ELSE 0 END), SUM(CASE WHEN kind = ?2 THEN amount ELSE 0 END), SUM(CASE WHEN kind = ?3 THEN amount ELSE 0 END) / 60.0
+             FROM activity GROUP BY day ORDER BY day",
+        )?;
+        let rows = stmt.query_map(params![VISIT, SEARCH, ACTIVE_SECS], |r| {
+            Ok(crate::recap::RecapDay { day: r.get(0)?, visits: r.get::<_, f64>(1)? as f32, searches: r.get::<_, f64>(2)? as f32, active_mins: r.get::<_, f64>(3)? as f32 })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The day each kept summary was written.
+    pub fn summary_days(&self) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("SELECT generated FROM summaries WHERE key NOT LIKE 'label:%'")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).map(|g| g.chars().take(10).collect()).collect())
+    }
+
+    /// The day every sprout bloomed, and how many are still open.
+    pub fn bloom_days(&self) -> Result<(Vec<String>, usize)> {
+        let mut stmt = self.db.prepare("SELECT b.done_on FROM blooms b JOIN seeds s ON s.id = b.seed_id")?;
+        let days = stmt.query_map([], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).collect();
+        let open: i64 = self.db.query_row("SELECT COUNT(*) FROM sprouts p JOIN seeds s ON s.id = p.seed_id WHERE p.done = 0 AND s.composted = 0", [], |r| r.get(0))?;
+        Ok((days, open as usize))
     }
 
     /// Seeds you spent active time on, on a given day (YYYY-MM-DD).
@@ -506,11 +690,37 @@ fn upsert(tx: &rusqlite::Transaction, s: &Seed) -> Result<()> {
         "INSERT INTO seeds_fts (id, title, body) VALUES (?1, ?2, ?3)",
         params![s.id, s.title, text::plain_text(&s.body)],
     )?;
-    for sp in text::sprouts(&s.id, &s.title, s.bed.as_deref(), &s.body) {
+    let sprouts = text::sprouts(&s.id, &s.title, s.bed.as_deref(), &s.body);
+    for sp in &sprouts {
         tx.execute(
             "INSERT OR REPLACE INTO sprouts (seed_id, line, text, done, due) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![s.id, sp.line as i64, sp.text, sp.done, sp.due],
         )?;
+    }
+    record_blooms(tx, s, &sprouts)?;
+    Ok(())
+}
+
+/// Dates each newly done sprout and forgets ones ticked off again. A new
+/// one bloomed when the seed last changed (today, when you just ticked it);
+/// a "✅ date" in the line itself wins.
+fn record_blooms(tx: &rusqlite::Transaction, s: &Seed, sprouts: &[Sprout]) -> Result<()> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let changed = s.updated.get(..10).filter(|d| *d <= today.as_str()).unwrap_or(&today).to_string();
+    let done: Vec<&Sprout> = sprouts.iter().filter(|p| p.done).collect();
+    let kept: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT text FROM blooms WHERE seed_id = ?1")?;
+        let rows = stmt.query_map([&s.id], |r| r.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    for text in kept.iter().filter(|t| !done.iter().any(|p| &p.text == *t)) {
+        tx.execute("DELETE FROM blooms WHERE seed_id = ?1 AND text = ?2", params![s.id, text])?;
+    }
+    for p in done {
+        match &p.done_on {
+            Some(d) => tx.execute("INSERT OR REPLACE INTO blooms (seed_id, text, done_on) VALUES (?1, ?2, ?3)", params![s.id, p.text, d])?,
+            None => tx.execute("INSERT OR IGNORE INTO blooms (seed_id, text, done_on) VALUES (?1, ?2, ?3)", params![s.id, p.text, changed])?,
+        };
     }
     Ok(())
 }
@@ -592,6 +802,27 @@ mod tests {
     }
 
     #[test]
+    fn remembers_when_sprouts_bloomed() {
+        let mut ix = Index::in_memory().unwrap();
+        let mut a = seed("a", "Plan", "- [x] old win\n- [x] imported ✅ 2026-12-10\n- [ ] still open\n");
+        a.updated = "2025-01-05T10:00:00Z".into();
+        ix.rebuild(&[a.clone()]).unwrap();
+        let all = ix.sprouts(true, None).unwrap();
+        let on = |t: &str| all.iter().find(|p| p.text == t).and_then(|p| p.done_on.clone());
+        assert_eq!(on("old win").as_deref(), Some("2025-01-05"), "dated by the seed's last change");
+        assert_eq!(on("imported").as_deref(), Some("2026-12-10"), "an Obsidian ✅ date wins, and leaves the text");
+        let recent = ix.sprouts(true, Some("2026-12-01")).unwrap();
+        assert_eq!(recent.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["imported", "still open"]);
+        // Ticking a new one later dates it then; the old date stays put.
+        a.body.push_str("- [x] new win\n");
+        a.updated = "2026-12-15T10:00:00Z".into();
+        ix.rebuild(&[a.clone()]).unwrap();
+        let all = ix.sprouts(true, None).unwrap();
+        let on = |t: &str| all.iter().find(|p| p.text == t).and_then(|p| p.done_on.clone());
+        assert_eq!((on("old win").as_deref(), on("new win").as_deref()), (Some("2025-01-05"), Some("2026-12-15")));
+    }
+
+    #[test]
     fn searches_and_lists_sprouts() {
         let mut ix = Index::in_memory().unwrap();
         ix.rebuild(&[
@@ -604,8 +835,8 @@ mod tests {
         assert_eq!(hits[0].id, "a");
         assert!(ix.search("\"; DROP TABLE seeds; --", 10).unwrap().is_empty());
 
-        assert_eq!(ix.sprouts(false).unwrap().len(), 1);
-        assert_eq!(ix.sprouts(true).unwrap().len(), 2);
+        assert_eq!(ix.sprouts(false, None).unwrap().len(), 1);
+        assert_eq!(ix.sprouts(true, None).unwrap().len(), 2);
     }
 
     #[test]

@@ -4,6 +4,11 @@ import { ScratchpadView } from "./components/Scratchpad";
 import { ReviewView } from "./components/Review";
 import { WorkflowsView } from "./components/Workflows";
 import { KeepView } from "./components/Keep";
+import { HoverCards } from "./components/HoverCards";
+import { AskView } from "./components/Converse";
+import { FromGardener } from "./components/FromGardener";
+import { applyTheme } from "./lib/theme";
+import { SETUP_DONE_KEY, Setup } from "./components/Setup";
 import { FarmersView, FarmerView, ThemesView, ThemeView } from "./components/Farmers";
 import { api, onBackendEvent } from "./lib/api";
 import type {
@@ -20,7 +25,11 @@ import type {
 import { Sidebar, type View } from "./components/Sidebar";
 import { Seedbed } from "./components/Seedbed";
 import { SoilPanel } from "./components/SoilPanel";
-import { BedView, ListView, SproutsView, TodayView } from "./components/Views";
+import { Recap } from "./components/Recap";
+import { MorningView, WrapUpView } from "./components/DayViews";
+import { GuideView } from "./components/Guide";
+import { GUIDE_SEEN_KEY } from "./lib/guide";
+import { BedView, BloomedView, ListView, SproutsView, TodayView, recentBloomSince } from "./components/Views";
 import { Forage } from "./components/Forage";
 import { Almanac } from "./components/Almanac";
 import { StatusBar } from "./components/StatusBar";
@@ -29,6 +38,10 @@ import type { AppAction } from "./editor/slashCommands";
 import { Palette, type PaletteCommand } from "./components/Palette";
 import { refreshTitles } from "./editor/wikilinks";
 import { FieldCard } from "./components/FieldCard";
+import { VinesView } from "./components/Vines";
+import { IdeasView } from "./components/Ideas";
+import { TalkingPointsView } from "./components/TalkingPoints";
+import { Listening, startListening } from "./components/Listen";
 
 export default function App() {
   const [tree, setTree] = useState<GardenTree | null>(null);
@@ -37,21 +50,33 @@ export default function App() {
     const q = new URLSearchParams(window.location.search);
     const v = q.get("view");
     if (v === "field" && q.get("field")) return { kind: "field", plot: q.get("field")! };
-    return v && /^(today|garden|insights|scratchpad|review|thorns|workflows|practice|farmers|themes|sprouts)$/.test(v) ? ({ kind: v } as View) : { kind: "today" };
+    if (v === "guide") return { kind: "guide", topic: q.get("topic") ?? undefined };
+    if (v === "farmer" && q.get("id")) return { kind: "farmer", id: q.get("id")! };
+    if (v === "ask") return { kind: "ask", id: q.get("id") ?? undefined };
+    // The first time Bloom opens, setup runs first; then the Field Guide.
+    if (!v && !localStorage.getItem(GUIDE_SEEN_KEY) && localStorage.getItem(SETUP_DONE_KEY)) return { kind: "guide" };
+    return v && /^(today|garden|insights|scratchpad|review|thorns|workflows|practice|vines|ideas|talking|inbox|farmers|themes|sprouts|bloomed|recap|morning|wrapup)$/.test(v) ? ({ kind: v } as View) : { kind: "today" };
   });
   const [seed, setSeed] = useState<Seed | null>(null);
   const [almanac, setAlmanac] = useState<AlmanacT | null>(null);
+  // Light, dark or system, as saved in the Almanac (startup already used the last one).
+  useEffect(() => {
+    if (almanac?.theme) applyTheme(almanac.theme);
+  }, [almanac?.theme]);
   const [status, setStatus] = useState<GardenerStatus | null>(null);
   const [sprouts, setSprouts] = useState<Sprout[]>([]);
   const [showDone, setShowDone] = useState(false);
   const [forageOpen, setForageOpen] = useState(false);
   const [palette, setPalette] = useState<"notes" | "commands" | null>(null);
   const [almanacOpen, setAlmanacOpen] = useState(false);
+  // First run (or Help → Set up Bloom…): a few skippable questions.
+  const [setupOpen, setSetupOpen] = useState(() => !localStorage.getItem(SETUP_DONE_KEY) && !new URLSearchParams(window.location.search).get("view"));
   const [toast, setToast] = useState("");
   const [threadCount, setThreadCount] = useState(0);
+  const [inboxCount, setInboxCount] = useState(0);
   const [thornCount, setThornCount] = useState(0);
   const [practiceCount, setPracticeCount] = useState(0);
-  const [almanacTab, setAlmanacTab] = useState<"organize" | "settings">(
+  const [almanacTab, setAlmanacTab] = useState<"organize" | "settings" | "automations">(
     "settings",
   );
   const [nudgeCount, setNudgeCount] = useState(0);
@@ -65,7 +90,7 @@ export default function App() {
   const refresh = useCallback(async () => {
     const [t, sp] = await Promise.all([
       api.gardenTree(),
-      api.sprouts(showDone),
+      api.sprouts(showDone, recentBloomSince()),
     ]);
     setTree(t);
     setSprouts(sp);
@@ -77,6 +102,10 @@ export default function App() {
     api
       .looseThreads()
       .then((t) => setThreadCount(t.length))
+      .catch(() => undefined);
+    api
+      .inbox()
+      .then((i) => setInboxCount(i.count))
       .catch(() => undefined);
     api
       .thorns()
@@ -209,6 +238,29 @@ export default function App() {
     [refresh],
   );
 
+  // A prompt from a notification waits for you to come back to the window.
+  const pendingPrompt = useRef<{ kind: string; event?: CalendarEvent; id?: string; at: number } | null>(null);
+  const openPrompt = useCallback(
+    (p: { kind: string; event?: CalendarEvent; id?: string }) => {
+      if (p.kind === "meeting") {
+        if (p.event) plant(p.event);
+      } else if (p.kind === "seed") {
+        if (p.id) open({ kind: "seed", id: p.id });
+      } else if (["morning", "wrapup", "sprouts", "practice", "review", "inbox"].includes(p.kind)) open({ kind: p.kind } as View);
+    },
+    [open, plant],
+  );
+  useEffect(() => {
+    const back = () => {
+      const p = pendingPrompt.current;
+      pendingPrompt.current = null;
+      // A meeting nudge is only worth acting on soon after; the others hold for half an hour.
+      if (p && Date.now() - p.at < (p.kind === "meeting" ? 10 : 30) * 60_000) openPrompt(p);
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [openPrompt]);
+
   // ---------------------------------------------------------- startup + events
 
   useEffect(() => {
@@ -226,6 +278,15 @@ export default function App() {
       onBackendEvent("garden-changed", () => refresh()),
       onBackendEvent("status-changed", (p) => setStatus(p as GardenerStatus)),
       onBackendEvent("quick-capture", () => plant()),
+      // Help menu → a Field Guide topic.
+      onBackendEvent("open-guide", (topic) => (topic === "setup" ? setSetupOpen(true) : open({ kind: "guide", topic: (topic as string) || undefined }))),
+      // The Gardener's daily prompts. From the menu-bar icon they open at once; from a
+      // notification, when you come back to the window (that's what clicking one does).
+      onBackendEvent("rhythm-prompt", (p) => {
+        const prompt = p as { kind: string; now?: boolean; event?: CalendarEvent; id?: string };
+        if (prompt.now) openPrompt(prompt);
+        else pendingPrompt.current = { ...prompt, at: Date.now() };
+      }),
       onBackendEvent("organize-progress", () => api.organizeStatus().then(setOrganizeJob).catch(() => undefined)),
       onBackendEvent("organize-done", () =>
         api.organizeStatus().then((j) => {
@@ -297,7 +358,8 @@ export default function App() {
     if (!seed) return;
     const event = await api.currentEvent().catch(() => null);
     if (!event) {
-      notify("No meeting is happening right now.");
+      // Nothing on right now: choose from earlier and upcoming meetings.
+      window.dispatchEvent(new Event("bloom:pick-meeting"));
       return;
     }
     const saved = await api.saveSeed({
@@ -355,13 +417,21 @@ export default function App() {
     { id: "switch", label: "Open a note by name", icon: "📄", keys: "⌘O", run: () => setPalette("notes") },
     { id: "search", label: "Search & ask the Gardener", icon: "🔎", keys: "⌘⇧F", run: () => setForageOpen(true) },
     { id: "today", label: "Go to Today", icon: "☀️", run: go("today") },
+    { id: "guide", label: "Open the Field Guide (what everything is)", icon: "❔", run: () => open({ kind: "guide" }) },
+    { id: "setup", label: "Set up Bloom (connect Calendar, Jira, GitHub; choose how to organize)", icon: "🌱", run: () => setSetupOpen(true) },
     { id: "garden", label: "Go to the Garden", icon: "🌻", run: go("garden") },
     { id: "scratchpad", label: "Go to the Scratchpad", icon: "📝", run: go("scratchpad") },
     { id: "review", label: "Go to Review", icon: "🔍", run: go("review") },
+    { id: "inbox", label: "From the Gardener (suggestions, weeds to pull, what automations found)", icon: "📬", run: go("inbox") },
+    { id: "vines", label: "Go to Vines (connections between notes, edit many at once)", icon: "🪢", run: go("vines") },
+    { id: "ideas", label: "Go to Ideas (changes, products, best practices, what's ahead)", icon: "💡", run: go("ideas") },
+    { id: "talking", label: "Talking points for standup, planning, review, retro or refinement", icon: "🗣", run: go("talking") },
+    { id: "listen", label: "Transcribe this meeting", icon: "🎙", run: () => startListening(seed && view.kind === "seed" ? seed.id : null) },
     { id: "thorns", label: "Go to Thorns", icon: "🌵", run: go("thorns") },
     { id: "practice", label: "Go to Cuttings", icon: "🪴", run: go("practice") },
     { id: "workflows", label: "Go to Harvests (reports)", icon: "🧺", run: go("workflows") },
     { id: "insights", label: "Go to Insights", icon: "📊", run: go("insights") },
+    { id: "ask", label: "Ask the Gardener about your notes (saved conversations)", icon: "🌿", run: go("ask") },
     { id: "farmers", label: "Go to Farmers (people)", icon: "🧑‍🌾", run: go("farmers") },
     { id: "themes", label: "Go to Themes", icon: "🏷️", run: go("themes") },
     { id: "sprouts", label: "Go to Sprouts (to-dos)", icon: "🌿", run: go("sprouts") },
@@ -446,7 +516,6 @@ export default function App() {
             setSeed(s);
             refresh();
           }}
-          onLinkMeeting={linkMeeting}
           onTend={tend}
           onCompost={compost}
         />
@@ -456,6 +525,7 @@ export default function App() {
     const bed = findBed(view.plot, view.bed);
     main = bed ? (
       <BedView
+        key={`${view.plot}/${view.bed}`}
         bed={bed}
         sprouts={sprouts}
         onOpen={(id) => open({ kind: "seed", id })}
@@ -479,6 +549,8 @@ export default function App() {
         />
       </div>
     );
+  } else if (view.kind === "ask") {
+    main = <AskView key={view.id ?? "new"} initial={view.id} onOpenSeed={(id) => open({ kind: "seed", id })} />;
   } else if (view.kind === "insights") {
     main = (
       <InsightsView
@@ -538,6 +610,14 @@ export default function App() {
     );
   } else if (view.kind === "thorns") {
     main = <ReviewView mode="thorns" almanac={almanac} onOpenSeed={(id) => open({ kind: "seed", id })} onChanged={refresh} notify={notify} />;
+  } else if (view.kind === "vines") {
+    main = <VinesView onOpenSeed={(id) => open({ kind: "seed", id })} onChanged={refresh} notify={notify} />;
+  } else if (view.kind === "ideas") {
+    main = <IdeasView tree={tree} onOpenSeed={(id) => open({ kind: "seed", id })} onChanged={refresh} notify={notify} />;
+  } else if (view.kind === "talking") {
+    main = <TalkingPointsView tree={tree} onOpenSeed={(id) => open({ kind: "seed", id })} notify={notify} />;
+  } else if (view.kind === "inbox") {
+    main = <FromGardener onNavigate={open} onChanged={refresh} notify={notify} />;
   } else if (view.kind === "review") {
     main = (
       <ReviewView
@@ -574,8 +654,19 @@ export default function App() {
         setShowDone={setShowDone}
         onToggle={toggleSprout}
         onOpen={(id) => open({ kind: "seed", id })}
+        onAllBloomed={() => open({ kind: "bloomed" })}
       />
     );
+  } else if (view.kind === "guide") {
+    main = <GuideView topic={view.topic} onTopic={(topic) => setView({ kind: "guide", topic })} onDone={() => open({ kind: "today" })} />;
+  } else if (view.kind === "morning") {
+    main = <MorningView onOpen={(id) => open({ kind: "seed", id })} onNotesFor={(e) => plant(e)} onToggle={toggleSprout} onDone={() => open({ kind: "today" })} refreshKey={sprouts} />;
+  } else if (view.kind === "wrapup") {
+    main = <WrapUpView onOpen={(id) => open({ kind: "seed", id })} onNotesFor={(e) => plant(e)} onToggle={toggleSprout} notify={notify} />;
+  } else if (view.kind === "recap") {
+    main = <Recap onBack={() => (backStack.current.length ? travel("back") : open({ kind: "today" }))} />;
+  } else if (view.kind === "bloomed") {
+    main = <BloomedView onToggle={toggleSprout} onOpen={(id) => open({ kind: "seed", id })} onBack={() => open({ kind: "sprouts" })} refreshKey={sprouts} />;
   } else if (view.kind === "list") {
     main = (
       <ListView
@@ -635,6 +726,7 @@ export default function App() {
         sproutCount={sprouts.filter((s) => !s.done).length}
         nudgeCount={nudgeCount}
         threadCount={threadCount}
+        inboxCount={inboxCount}
         thornCount={thornCount}
         practiceCount={practiceCount}
         onNavigate={open}
@@ -648,9 +740,24 @@ export default function App() {
         organize={organizeJob}
       />
       <main className="main">
+        <Listening
+          almanac={almanac}
+          onAlmanac={setAlmanac}
+          openSeed={view.kind === "seed" ? view.id : null}
+          onOpen={(s) => {
+            setSeed(s);
+            setView({ kind: "seed", id: s.id });
+            refresh();
+          }}
+          notify={notify}
+        />
         <div className="main-scroll">{main}</div>
         <StatusBar
           status={status}
+          onGardener={() => {
+            setAlmanacTab("settings");
+            setAlmanacOpen(true);
+          }}
           onSync={async () =>
             notify(await api.syncNow().catch((e) => `Sync failed: ${e}`))
           }
@@ -668,6 +775,7 @@ export default function App() {
           onClose={() => setPalette(null)}
         />
       )}
+      <HoverCards />
       {forageOpen && (
         <Forage
           onOpen={(id) => open({ kind: "seed", id })}
@@ -679,10 +787,26 @@ export default function App() {
       {almanacOpen && (
         <Almanac
           tab={almanacTab}
-          onClose={() => setAlmanacOpen(false)}
+          tree={tree}
+          onClose={() => {
+            setAlmanacOpen(false);
+            // A theme tried but not saved goes back to the saved one.
+            applyTheme(almanac?.theme ?? "system");
+          }}
           onSaved={setAlmanac}
           onChanged={refresh}
           notify={notify}
+        />
+      )}
+      {setupOpen && (
+        <Setup
+          onClose={(a) => {
+            setSetupOpen(false);
+            if (a) setAlmanac(a);
+            refresh();
+          }}
+          onOpenGuide={() => open({ kind: "guide" })}
+          onAlmanac={() => setAlmanacOpen(true)}
         />
       )}
       {toast && <div className="toast">{toast}</div>}

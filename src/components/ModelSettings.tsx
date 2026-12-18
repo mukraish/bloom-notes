@@ -1,9 +1,33 @@
-// Which model does what: a default, then one per kind of task, picked from
-// the models installed in Ollama, each with a speed test.
+// Which AI the Gardener uses: Ollama on this computer (a model per kind of
+// task, each with a speed test), or an online one (Claude, ChatGPT, or any
+// OpenAI-style server) with its API key in the Keychain.
 
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { Almanac, ModelInfo, SpeedTest, TaskModels } from "../lib/types";
+import type { Almanac, CloudModel, CloudModels, CloudSettings, ModelInfo, Provider, SpeedTest, TaskModels } from "../lib/types";
+
+const PROVIDERS: { key: Provider; label: string }[] = [
+  { key: "ollama", label: "🖥 On this Mac (Ollama)" },
+  { key: "anthropic", label: "Claude" },
+  { key: "openai", label: "ChatGPT" },
+  { key: "compatible", label: "Other" },
+];
+
+const COMPANY: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI" };
+
+/** Servers that speak OpenAI's API, one click to fill in. */
+const PRESETS = [
+  { label: "LM Studio", url: "http://localhost:1234/v1" },
+  { label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+  { label: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
+];
+
+const DEFAULT_CLOUD: CloudSettings = {
+  anthropic: { model: "claude-opus-5-5", quick: "" },
+  openai: { model: "", quick: "" },
+  compatible: { model: "", quick: "" },
+  compatible_url: "",
+};
 
 const TASKS: { key: keyof TaskModels; label: string; hint: string }[] = [
   { key: "quick", label: "⚡ Quick jobs", hint: "Sorting each note as you write, plant labels, scratchpad suggestions. Runs often in the background: pick something fast." },
@@ -18,7 +42,171 @@ const describe = (m: ModelInfo) =>
 /** Matches "nomic-embed-text" to "nomic-embed-text:latest". */
 const same = (a: string, b: string) => a === b || a.replace(/:latest$/, "") === b.replace(/:latest$/, "");
 
-export function ModelSettings({ form, set }: { form: Almanac; set: <K extends keyof Almanac>(k: K, v: Almanac[K]) => void }) {
+type Props = {
+  form: Almanac;
+  set: <K extends keyof Almanac>(k: K, v: Almanac[K]) => void;
+  /** Keys typed but not saved yet, by secret name. */
+  secrets: Record<string, string>;
+  setSecret: (name: string, value: string) => void;
+};
+
+export function ModelSettings(props: Props) {
+  const { form, set } = props;
+  const provider = form.provider ?? "ollama";
+  return (
+    <>
+      <div className="segmented provider-pick" role="radiogroup" aria-label="Which AI the Gardener uses">
+        {PROVIDERS.map((p) => (
+          <button key={p.key} role="radio" aria-checked={provider === p.key} className={provider === p.key ? "on" : ""} onClick={() => set("provider", p.key)}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      {provider === "ollama" ? <OllamaModels form={form} set={set} /> : <CloudPicker {...props} provider={provider} />}
+    </>
+  );
+}
+
+/** An online provider: its key, its server (for "Other"), and its models. */
+function CloudPicker({ form, set, secrets, setSecret, provider }: Props & { provider: Exclude<Provider, "ollama"> }) {
+  const cloud = form.cloud ?? DEFAULT_CLOUD;
+  const mine: CloudModels = cloud[provider];
+  const keyName = `${provider}_api_key`;
+  const [hasKey, setHasKey] = useState<Record<string, boolean>>({});
+  const [models, setModels] = useState<CloudModel[] | null>(null);
+  const [error, setError] = useState("");
+  const [test, setTest] = useState<SpeedTest | "testing" | string | null>(null);
+  const typed = secrets[keyName] ?? "";
+  const url = cloud.compatible_url;
+
+  const setModels_ = (m: Partial<CloudModels>) => set("cloud", { ...cloud, [provider]: { ...mine, ...m } });
+
+  useEffect(() => {
+    api.cloudKeys().then(setHasKey).catch(() => undefined);
+  }, []);
+
+  const load = () => {
+    setError("");
+    setModels(null);
+    if (provider === "compatible" && !url.trim()) return;
+    if (provider !== "compatible" && !typed && !hasKey[provider]) return;
+    api
+      .cloudModels(provider, url, typed)
+      .then(setModels)
+      .catch((e) => setError(String(e)));
+  };
+  // Look the models up once a key is in, and again when the server changes.
+  useEffect(load, [provider, url, hasKey[provider], typed.length > 20]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (value: string, onChange: (v: string) => void, blank?: string) => {
+    if (!models?.length) return <input value={value} placeholder={blank ?? "model name"} onChange={(e) => onChange(e.target.value)} />;
+    return (
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {blank !== undefined && <option value="">{blank}</option>}
+        {value && !models.some((m) => m.id === value) && <option value={value}>{value}</option>}
+        {!value && blank === undefined && <option value="">Pick a model…</option>}
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.name === m.id ? m.id : `${m.name} · ${m.id}`}
+          </option>
+        ))}
+      </select>
+    );
+  };
+
+  const runTest = async () => {
+    setTest("testing");
+    try {
+      // The test runs with the saved settings, so a typed key is saved first.
+      if (typed) {
+        await api.setSecret(keyName, typed);
+        setSecret(keyName, "");
+        setHasKey((k) => ({ ...k, [provider]: true }));
+      }
+      await api.saveAlmanac(form);
+      setTest(await api.testModel(mine.model));
+    } catch (e) {
+      setTest(String(e));
+    }
+  };
+
+  const company = COMPANY[provider];
+  return (
+    <div className="model-settings">
+      <p className="cloud-warning">
+        ☁️ With {company ? `${company}'s` : "an online"} model, the text of the notes the Gardener works on is sent to{" "}
+        {company ?? "that server"} to be answered. Pick “On this Mac” to keep everything on this computer.
+      </p>
+      {provider === "compatible" && (
+        <label className="field">
+          <span>Server address</span>
+          <input value={url} placeholder="https://…/v1" onChange={(e) => set("cloud", { ...cloud, compatible_url: e.target.value })} />
+          <span className="preset-row">
+            {PRESETS.map((p) => (
+              <button key={p.label} type="button" className="ghost small" onClick={() => set("cloud", { ...cloud, compatible_url: p.url })}>
+                {p.label}
+              </button>
+            ))}
+          </span>
+        </label>
+      )}
+      <label className="field">
+        <span>
+          API key {hasKey[provider] && <span className="ok">● saved in Keychain</span>}
+          {provider === "compatible" && <span className="muted"> (if the server needs one)</span>}
+        </span>
+        <input
+          type="password"
+          value={typed}
+          placeholder={hasKey[provider] ? "•••••••• (leave blank to keep)" : provider === "anthropic" ? "sk-ant-…  from platform.claude.com" : provider === "openai" ? "sk-…  from platform.openai.com" : "Paste key"}
+          onChange={(e) => setSecret(keyName, e.target.value)}
+        />
+      </label>
+      <div className="chart-head">
+        <span className={`status-line ${models?.length ? "ok" : error ? "warn" : ""}`}>
+          {models?.length ? `● ${models.length} models available` : error ? `● ${error}` : provider === "compatible" && !url ? "Add the server address" : !typed && !hasKey[provider] ? "Add your API key to see the models" : "Looking up models…"}
+        </span>
+        <button className="ghost small" onClick={load}>
+          ↻ Refresh
+        </button>
+      </div>
+      <div className="model-row">
+        <div className="model-row-head">
+          <strong>Model</strong>
+          <small className="muted">For writing, answers and everything else.</small>
+        </div>
+        <div className="model-row-pick">
+          {pick(mine.model, (v) => setModels_({ model: v }))}
+          <button className="ghost small" disabled={!mine.model || test === "testing"} onClick={runTest} title="Saves these settings and times a small job">
+            ⏱ Test
+          </button>
+          {test === "testing" ? (
+            <span className="muted small-text">asking…</span>
+          ) : typeof test === "string" ? (
+            <span className="warn small-text">{test}</span>
+          ) : test ? (
+            <span className="ok small-text" title={test.answer ? `It answered “${test.answer}”` : undefined}>
+              ✓ {test.seconds.toFixed(1)}s
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <div className="model-row">
+        <div className="model-row-head">
+          <strong>⚡ Quick jobs</strong>
+          <small className="muted">Sorting notes and naming plants runs often in the background; a smaller model is faster and cheaper.</small>
+        </div>
+        <div className="model-row-pick">{pick(mine.quick, (v) => setModels_({ quick: v }), "Same as the model above")}</div>
+      </div>
+      <p className="muted small-text">
+        Related notes (the roots between plants) still come from Ollama’s embedding model ({form.embed_model}) when Ollama is running; without it the
+        Gardener works, but finds fewer links.
+      </p>
+    </div>
+  );
+}
+
+function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Almanac>(k: K, v: Almanac[K]) => void }) {
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [error, setError] = useState("");
   const [tests, setTests] = useState<Record<string, SpeedTest | "testing" | string>>({});

@@ -94,9 +94,16 @@ pub fn backlinks(seed: &Seed, seeds: &[Seed]) -> Backlinks {
             continue;
         }
         if let Some(p) = &pattern {
-            if let Some(line) = other.body.lines().find(|l| p.is_match(&WIKILINK.replace_all(l, " "))) {
+            if let Some(line) = other.body.lines().find(|l| crate::quality::can_mention(l) && p.is_match(&WIKILINK.replace_all(l, " "))) {
                 b.unlinked.push(Mention { id: other.id.clone(), title: other.title.clone(), snippet: snippet(line) });
             }
+        }
+    }
+    // Everyday wording and section names aren't references to this note.
+    if !b.unlinked.is_empty() {
+        let others: Vec<&Seed> = seeds.iter().filter(|o| o.id != seed.id).collect();
+        if b.linked.len() + b.unlinked.len() > crate::quality::COMMON_MENTIONS || crate::quality::generic_title(&seed.title, &others) {
+            b.unlinked.clear();
         }
     }
     b.outgoing = wikilinks(&seed.body).into_iter().map(|t| OutLink { id: resolve(&t, seeds).map(|s| s.id.clone()), title: t }).collect();
@@ -113,7 +120,7 @@ pub fn link_mention(body: &str, title: &str) -> Option<String> {
             if done || WIKILINK.is_match(l) && !p.is_match(&WIKILINK.replace_all(l, " ")) {
                 return l.to_string();
             }
-            match p.captures(l) {
+            match p.captures(l).filter(|_| crate::quality::can_mention(l)) {
                 // Skip a line whose only mention sits inside a link.
                 Some(c) if !inside_link(l, c.get(2).map_or(0, |m| m.start())) => {
                     done = true;

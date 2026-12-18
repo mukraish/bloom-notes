@@ -19,6 +19,7 @@ export function ConnectionCard({ a, b, onClose, onOpen, onSaved, notify }: Props
   const [info, setInfo] = useState<ConnectionInfo | null>(null);
   const [kind, setKind] = useState("");
   const [why, setWhy] = useState("");
+  const [effects, setEffects] = useState("");
   const [flip, setFlip] = useState(false);
 
   useEffect(() => {
@@ -28,6 +29,7 @@ export function ConnectionCard({ a, b, onClose, onOpen, onSaved, notify }: Props
         setInfo(i);
         setKind(i.saved?.kind ?? "");
         setWhy(i.saved?.why ?? "");
+        setEffects(i.saved?.effects ?? "");
         setFlip(Boolean(i.saved && i.saved.a === b));
       })
       .catch((e) => notify(String(e)));
@@ -40,7 +42,7 @@ export function ConnectionCard({ a, b, onClose, onOpen, onSaved, notify }: Props
 
   const save = async (hidden = false) => {
     try {
-      await api.saveConnection({ a: from.id, b: to.id, kind, why, manual, hidden });
+      await api.saveConnection({ a: from.id, b: to.id, kind, why, effects, manual, hidden });
       notify(hidden ? "Root cut: they won't show as connected." : "Saved why they're connected. 🪢");
       onSaved();
       onClose();
@@ -97,6 +99,8 @@ export function ConnectionCard({ a, b, onClose, onOpen, onSaved, notify }: Props
         </div>
         <input className="connection-kind-input" value={kind} onChange={(e) => setKind(e.target.value)} placeholder="Or your own: “budget for”, “replaces”…" />
         <textarea className="connection-why" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="In a sentence: e.g. the cutover can't start until the token service moves." rows={3} />
+        <div className="plant-section-label">Downstream effects</div>
+        <textarea className="connection-why" value={effects} onChange={(e) => setEffects(e.target.value)} placeholder="If one changes or slips, what happens to the other?" rows={2} />
       </div>
 
       <div className="plant-card-actions">

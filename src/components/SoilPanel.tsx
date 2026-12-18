@@ -4,26 +4,33 @@
 
 import { useEffect, useState } from "react";
 import { api, openExternal } from "../lib/api";
-import type { BedRef, Seed, Vine } from "../lib/types";
+import type { BedRef, CalendarEvent, Seed } from "../lib/types";
+import { MeetingPicker } from "./MeetingPicker";
+import { VinesPanel } from "./VinesPanel";
 import { formatTime } from "../lib/format";
 
 interface Props {
   seed: Seed;
   onOpenSeed: (id: string) => void;
   onSeedChanged: (seed: Seed) => void;
-  onLinkMeeting: () => void;
   onTend: () => void;
   onCompost: () => void;
 }
 
-export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onLinkMeeting, onTend, onCompost }: Props) {
-  const [vines, setVines] = useState<Vine[]>([]);
+export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }: Props) {
   const [beds, setBeds] = useState<BedRef[]>([]);
+  const [picking, setPicking] = useState(false);
   const event = seed.soil.event;
-
+  // "Link a meeting" from the palette (with no meeting on right now) opens the picker.
   useEffect(() => {
-    api.vines(seed.id).then(setVines).catch(() => setVines([]));
-  }, [seed.id, seed.tended, seed.updated]);
+    const open = () => setPicking(true);
+    window.addEventListener("bloom:pick-meeting", open);
+    return () => window.removeEventListener("bloom:pick-meeting", open);
+  }, []);
+  const pick = async (e: CalendarEvent | null) => {
+    setPicking(false);
+    onSeedChanged(await api.saveSeed({ ...seed, soil: { ...seed.soil, event: e } }));
+  };
 
   useEffect(() => {
     api.beds().then(setBeds).catch(() => setBeds([]));
@@ -45,6 +52,7 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onLinkMeeting, onTe
               {event.is_one_on_one ? "🤝" : "🗓️"} {event.title}
             </div>
             <div className="muted">
+              {new Date(event.start).toDateString() === new Date().toDateString() ? "" : `${new Date(event.start).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · `}
               {formatTime(event.start)} – {formatTime(event.end)}
             </div>
             {event.attendees.length > 0 && (
@@ -56,17 +64,27 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onLinkMeeting, onTe
                 ))}
               </div>
             )}
-            {event.html_link && (
-              <button className="link-button" onClick={() => openExternal(event.html_link!)}>
-                Open in Calendar ↗
-              </button>
-            )}
+            <div className="event-actions">
+              {event.html_link && (
+                <button className="link-button" onClick={() => openExternal(event.html_link!)}>
+                  Open in Calendar ↗
+                </button>
+              )}
+              {!picking && (
+                <button className="link-button muted" onClick={() => setPicking(true)}>
+                  Change…
+                </button>
+              )}
+            </div>
           </div>
         ) : (
-          <button className="ghost" onClick={onLinkMeeting}>
-            🔗 Link the current meeting
-          </button>
+          !picking && (
+            <button className="ghost" onClick={() => setPicking(true)}>
+              🔗 Link a meeting…
+            </button>
+          )
         )}
+        {picking && <MeetingPicker seed={seed} onPick={pick} onClose={() => setPicking(false)} />}
 
         {seed.soil.jira.length > 0 && (
           <div className="soil-row">
@@ -133,21 +151,15 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onLinkMeeting, onTe
               >
                 Add
               </button>
+              <button className="small ghost" onClick={async () => onSeedChanged(await api.dismissSuggestedSprout(seed.id, i))}>
+                No
+              </button>
             </div>
           ))}
         </section>
       )}
 
-      <section>
-        <h3>Vines</h3>
-        {vines.length === 0 && <p className="muted">Related seeds will appear once the Gardener has tended this one.</p>}
-        {vines.map((v) => (
-          <button key={v.id} className="vine" onClick={() => onOpenSeed(v.id)}>
-            <span className="ellipsis">{v.title || "Untitled seed"}</span>
-            {v.bed && <span className="muted small-text">#{v.bed}</span>}
-          </button>
-        ))}
-      </section>
+      <VinesPanel seedId={seed.id} version={`${seed.tended}|${seed.updated}`} onOpenSeed={onOpenSeed} />
 
       <section className="soil-actions">
         <button onClick={onTend}>🪴 Tend now</button>

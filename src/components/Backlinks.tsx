@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import type { Backlinks as BacklinksT, TitleEntry } from "../lib/types";
 import { openTitle } from "../editor/wikilinks";
 import { toast } from "./Seedbed";
+import { Inline } from "./Rich";
 
 const navigateTo = (id: string) => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "seed", id } }));
 
@@ -58,7 +59,7 @@ export function Backlinks({ seedId, version }: { seedId: string; version: string
               {b.linked.map((m) => (
                 <button key={m.id} className="backlink" onClick={() => navigateTo(m.id)}>
                   <strong>{m.title}</strong>
-                  <span className="muted">{m.snippet}</span>
+                  <Inline className="muted" text={m.snippet} />
                 </button>
               ))}
             </div>
@@ -71,7 +72,7 @@ export function Backlinks({ seedId, version }: { seedId: string; version: string
                   <button className="link-like" onClick={() => navigateTo(m.id)}>
                     <strong>{m.title}</strong>
                   </button>
-                  <span className="muted">{m.snippet}</span>
+                  <Inline className="muted" text={m.snippet} />
                   <button className="ghost small" onClick={() => link(m.id)} title="Turn this mention into a [[link]]">
                     🔗 Link
                   </button>

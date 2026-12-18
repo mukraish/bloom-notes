@@ -52,6 +52,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       emitAppAction("link-meeting");
     },
   },
+  {
+    id: "tidy",
+    label: "Tidy",
+    hint: "Fix spelling and grammar; you review the changes",
+    icon: "✨",
+    run: () => window.dispatchEvent(new Event("bloom:tidy")),
+  },
   { id: "sprout", label: "Sprout (to-do)", hint: "[] also works", icon: "🌱", run: (e) => e.chain().focus().toggleTaskList().run() },
   { id: "h1", label: "Heading 1", hint: "# ", icon: "H1", run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run() },
   { id: "h2", label: "Heading 2", hint: "## ", icon: "H2", run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },

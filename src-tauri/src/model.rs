@@ -92,9 +92,12 @@ pub struct Seed {
     /// "high" or "low"; none is normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
-    /// Bring it back to Today on this date (YYYY-MM-DD).
+    /// Bring it back to Today (and notify) then: YYYY-MM-DD or YYYY-MM-DDTHH:MM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remind: Option<String>,
+    /// And again after that: "day", "weekday", "week" or "month".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_every: Option<String>,
     /// Something to keep practicing: its points come back on Today, spaced out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub practice: bool,
@@ -203,6 +206,8 @@ pub struct Sprout {
     pub text: String,
     pub done: bool,
     pub due: Option<String>,
+    /// When it was ticked (YYYY-MM-DD), for done sprouts.
+    pub done_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +216,25 @@ pub struct Vine {
     pub title: String,
     pub bed: Option<String>,
     pub score: f32,
+}
+
+/// A connection shown on a note: a vine you made (or a [[link]]), or a note
+/// the Gardener thinks might be related.
+#[derive(Debug, Clone, Serialize)]
+pub struct VineLink {
+    pub id: String,
+    pub title: String,
+    pub bed: Option<String>,
+    /// A real vine (you made it, or a [[link]]), not a guess.
+    pub hard: bool,
+    /// "you", "link" or "gardener".
+    pub source: String,
+    /// What you called it ("depends on").
+    pub kind: String,
+    /// Why: what you said, or what the two share.
+    pub why: Vec<String>,
+    /// What you said changes downstream.
+    pub effects: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -320,6 +344,14 @@ pub struct DayActivity {
     pub active_mins: f32,
 }
 
+/// A summary for one kind of reader.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SummaryView {
+    pub reader: String,
+    pub label: String,
+    pub text: String,
+}
+
 /// The Gardener's summary of everything in a bed (or the seedbed).
 #[derive(Debug, Clone, Serialize)]
 pub struct BedSummary {
@@ -328,6 +360,8 @@ pub struct BedSummary {
     pub title: String,
     /// Markdown.
     pub text: String,
+    /// The same, told for an executive, a manager, an engineer, sales.
+    pub views: Vec<SummaryView>,
     pub generated: Option<String>,
     /// The bed changed since the summary was written.
     pub stale: bool,
@@ -418,6 +452,10 @@ pub struct FarmerPage {
     pub todos: Vec<Sprout>,
     /// The themes that come up with them most.
     pub themes: Vec<(String, usize)>,
+    /// Who they report to, if that's someone in Farmers: (id, name).
+    pub manager: Option<(String, String)>,
+    /// Who reports to them.
+    pub reports: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize)]

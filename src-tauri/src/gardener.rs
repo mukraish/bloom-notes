@@ -24,12 +24,24 @@ const QUIET_SECS: i64 = 120;
 const EMPTY_SEED_SECS: i64 = 3600;
 const DUPLICATE_SCORE: f32 = 0.95;
 
+/// The Gardener's model client: Ollama, or the online provider the Almanac picks.
 pub(crate) fn ollama(app: &App) -> Ollama {
-    Ollama::new(app.http.clone(), &app.almanac().ollama_url)
+    let a = app.almanac();
+    Ollama::new(app.http.clone(), &a.ollama_url).with_cloud(crate::cloud::Cloud::for_provider(&a.provider, &a.cloud.compatible_url, None))
 }
 
 pub async fn check(app: &App) -> OllamaCheck {
     let a = app.almanac();
+    if let (Some(c), Some(models)) = (crate::cloud::Cloud::for_provider(&a.provider, &a.cloud.compatible_url, None), a.cloud_models()) {
+        if let Some(why) = c.missing(&models.model) {
+            return OllamaCheck { ok: false, models: vec![], message: why };
+        }
+        // Related notes still come from Ollama's embeddings, when it runs.
+        let local = Ollama::new(app.http.clone(), &a.ollama_url).models().await.unwrap_or_default();
+        let related = local.iter().any(|have| have == &a.embed_model || have.split(':').next() == Some(a.embed_model.as_str()));
+        let message = format!("Ready · {} ({}){}", c.name, models.model, if related { "" } else { ". Related notes need Ollama running with an embedding model." });
+        return OllamaCheck { ok: true, models: vec![models.model.clone()], message };
+    }
     match ollama(app).models().await {
         Ok(models) => {
             let missing: Vec<&str> = a
@@ -70,6 +82,7 @@ pub async fn tend(app: &App, only: Option<&str>) -> Result<usize> {
             None => {
                 !s.composted
                     && s.plot.as_deref() != Some(HARVEST_PLOT)
+                    && !crate::app::is_draft(s)
                     && !s.body.trim().is_empty()
                     && since(&s.updated) > QUIET_SECS
                     && s.tended.as_deref().map_or(true, |t| t < s.updated.as_str())
@@ -101,7 +114,7 @@ pub async fn tend(app: &App, only: Option<&str>) -> Result<usize> {
         } else if llm_ready {
             (GardenerState::Idle, "The Gardener is resting".into())
         } else {
-            (GardenerState::Offline, "Sorted by meetings only; start Ollama for more".into())
+            (GardenerState::Offline, "Sorted by meetings only; set up the Gardener in the Almanac for more".into())
         };
         s.last_tended = Some(stamp);
     });
@@ -109,7 +122,37 @@ pub async fn tend(app: &App, only: Option<&str>) -> Result<usize> {
     Ok(tended)
 }
 
-fn discard_empty(app: &App, id: &str) {
+/// Keeps the status bar honest about whether the Gardener can work right now.
+/// Returns true when it has just come back, so waiting work can start.
+pub async fn watch(app: &App) -> bool {
+    let c = check(app).await;
+    let was = app.status();
+    if was.state == GardenerState::Tending {
+        return false;
+    }
+    if c.ok {
+        if was.state == GardenerState::Offline {
+            app.set_status(|s| (s.state, s.message) = (GardenerState::Idle, "The Gardener is back".into()));
+            return true;
+        }
+        return false;
+    }
+    let a = app.almanac();
+    let why = if a.cloud_models().is_some() {
+        c.message
+    } else if c.models.is_empty() {
+        "Ollama isn't running".into()
+    } else {
+        "a model is missing".into()
+    };
+    let message = format!("Gardener offline: {why}");
+    if was.state != GardenerState::Offline || was.message != message {
+        app.set_status(|s| (s.state, s.message) = (GardenerState::Offline, message));
+    }
+    false
+}
+
+pub(crate) fn discard_empty(app: &App, id: &str) {
     let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
     let mut ix = app.index.lock().unwrap_or_else(|p| p.into_inner());
     if let Ok(Some(path)) = ix.path_of(id) {
@@ -124,7 +167,6 @@ struct Findings {
     title: Option<String>,
     markers: Option<Vec<String>>,
     suggestions: Option<Vec<SuggestedSprout>>,
-    vines: Option<Vec<String>>,
     duplicate: bool,
 }
 
@@ -149,7 +191,7 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
                     }
                     f.title = title;
                     f.markers = Some(markers);
-                    f.suggestions = Some(suggestions);
+                    f.suggestions = Some(app.good_todos(&seed, &suggestions)?);
                 }
                 Err(e) => eprintln!("bloom: classify failed: {e}"),
             }
@@ -162,9 +204,10 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
                 app.index.lock().unwrap_or_else(|p| p.into_inner()).put_embedding(&seed.id, &hash, &a.embed_model, &v)?;
             }
         }
-        let vines = app.index.lock().unwrap_or_else(|p| p.into_inner()).similar(&seed.id, 6, 0.55)?;
-        f.duplicate = vines.first().is_some_and(|v| v.score >= DUPLICATE_SCORE);
-        f.vines = Some(vines.into_iter().map(|v| v.id).collect());
+        // Related notes are only suggested (on the note's panel), never written
+        // into it: a vine is a connection you make.
+        let near = app.index.lock().unwrap_or_else(|p| p.into_inner()).similar(&seed.id, 5, DUPLICATE_SCORE)?;
+        f.duplicate = near.iter().any(|v| app.load(&v.id).is_ok_and(|o| crate::quality::is_duplicate(&seed, &o)));
     }
 
     // One note per title, as in Obsidian: a second "Q1 Priorities" gets told apart.
@@ -196,19 +239,42 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
         if let Some(m) = &f.markers {
             s.markers = m.clone();
         }
+        if llm_ready && !f.duplicate {
+            s.markers.retain(|m| m != DUPLICATE_MARKER);
+        }
         if f.duplicate && !s.markers.iter().any(|m| m == DUPLICATE_MARKER) {
             s.markers.push(DUPLICATE_MARKER.into());
         }
         if let Some(sp) = &f.suggestions {
             s.suggested_sprouts = sp.clone();
         }
-        if let Some(v) = &f.vines {
-            s.vines = v.clone();
+        // Earlier tends wrote guesses here; keep only vines you made.
+        if !s.vines.is_empty() {
+            let said = crate::connections::Connections::load(&app.garden.lock().unwrap_or_else(|p| p.into_inner()).root);
+            let mine = s.id.clone();
+            s.vines.retain(|v| said.get(&mine, v).is_some_and(|c| c.manual && !c.hidden));
         }
         s.tended = Some(now());
         Ok(())
     })?;
     app.follow_rename(id, &seed.title, &renamed.title);
+    // Keep count of what the Gardener did, for the recap.
+    let ix = app.index.lock().unwrap_or_else(|p| p.into_inner());
+    let new = |now: usize, before: usize| now.saturating_sub(before) as f32;
+    if llm_ready {
+        ix.log_work("tended", 1.0)?;
+    }
+    if seed.bed.is_none() && renamed.bed.is_some() {
+        ix.log_work("sorted", 1.0)?;
+    }
+    if renamed.title != seed.title && renamed.title_from.as_deref() == Some(TITLE_GARDENER) {
+        ix.log_work("named", 1.0)?;
+    }
+    if renamed.markers != seed.markers {
+        ix.log_work("tagged", 1.0)?;
+    }
+    ix.log_work("suggested", renamed.suggested_sprouts.iter().filter(|p| !seed.suggested_sprouts.contains(p)).count() as f32)?;
+    ix.log_work("linked", new(renamed.vines.iter().filter(|v| !seed.vines.contains(v)).count(), 0))?;
     Ok(())
 }
 
@@ -229,9 +295,10 @@ async fn classify(
     needs_bed: bool,
 ) -> Result<(Option<(String, String, BedMeta)>, Option<String>, Vec<String>, Vec<SuggestedSprout>)> {
     let persona = app.almanac().persona;
-    let beds = {
+    // The 1:1s bed is only for 1:1s, which are filed by how they look, not chosen here.
+    let beds: Vec<_> = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
-        app.beds_with_meta(&garden)?
+        app.beds_with_meta(&garden)?.into_iter().filter(|(p, _, _)| p != crate::garden::ONE_ON_ONE_PLOT).collect()
     };
     // Only existing beds: new ones come from organizing, which you approve.
     let choosing = needs_bed && !beds.is_empty();
@@ -251,7 +318,9 @@ async fn classify(
            not just its first line. Use the names of people, projects or tickets when they matter. No quotes, dates or ending punctuation.\n\
          - bed: {}\n\
          - markers: up to 4 short lowercase topic tags (single words or kebab-case).\n\
-         - action_items: up to 3 concrete things the author said they or someone must do that are NOT already `- [ ]` lines. Use an ISO date in `due` only if the text gives a date. Empty if none.",
+         - action_items: usually empty. Up to 3 things the note plainly says someone will do or must do, in the note's own words, \
+           that no checkbox (`- [ ]` or `- [x]`) covers. Never invent work from facts, definitions, metrics, finished work or ideas. \
+           Use an ISO date in `due` only if the text gives a date.",
         seed.title,
         if seed.title_from.is_none() { " (just its first line)" } else { "" },
         if choosing { format!("Beds:\n{bed_list}\n\n") } else { String::new() },
@@ -298,18 +367,22 @@ const NOT_SUBJECTS: &[&str] = &[
 /// strategy. Nothing moves until you apply the plan.
 pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
     if !check(app).await.ok {
-        crate::bail!("Organizing needs the Gardener: start Ollama and try again.");
+        crate::bail!("Organizing needs the Gardener: set up the Gardener in the Almanac and try again.");
     }
     let a = app.almanac();
     let guide = a.strategy.guide();
     let o = ollama(app);
     let (seeds, _) = app.garden.lock().unwrap_or_else(|p| p.into_inner()).all();
-    let seeds: Vec<Seed> = seeds.into_iter().filter(|s| !s.composted && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT) && !(s.kept && s.bed.is_none())).collect();
+    // 1:1s keep their own bed whatever the strategy.
+    let seeds: Vec<Seed> = seeds
+        .into_iter()
+        .filter(|s| !s.composted && !crate::app::is_draft(s) && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT) && !App::is_one_on_one(s) && !(s.kept && s.bed.is_none()))
+        .collect();
     let (plants, _, mulch) = app.plants()?;
     let quiet: HashMap<String, (f32, usize)> = plants.iter().chain(mulch.iter()).map(|p| (p.id.clone(), (p.days_since_edit.min(p.days_since_visit), p.open_sprouts))).collect();
     let beds_before = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
-        app.beds_with_meta(&garden)?.into_iter().filter(|(p, _, _)| p != crate::garden::HARVEST_PLOT).count()
+        app.beds_with_meta(&garden)?.into_iter().filter(|(p, _, _)| p != crate::garden::HARVEST_PLOT && p != crate::garden::ONE_ON_ONE_PLOT).count()
     };
     let gist = |s: &Seed| {
         let first: String = text::plain_text(&s.body).lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join(" · ");
@@ -544,74 +617,6 @@ fn parse_actions(v: &Value, body: &str) -> Vec<SuggestedSprout> {
 
 // ------------------------------------------------------------------ bed summaries
 
-/// Writes (or rewrites) the summary of everything in a bed ("plot/bed") or
-/// the seedbed. Unchanged beds keep their summary unless `force`.
-pub async fn summarize(app: &App, key: &str, force: bool) -> Result<BedSummary> {
-    let seeds = app.seeds_in(key)?;
-    let hash = App::summary_hash(&seeds);
-    let saved = app.index.lock().unwrap_or_else(|p| p.into_inner()).summary(key)?;
-    if force || saved.as_ref().map_or(true, |(_, _, h)| *h != hash) {
-        let text = if seeds.is_empty() {
-            "Nothing here yet.".to_string()
-        } else if check(app).await.ok {
-            match summary_by_llm(app, key, &seeds).await {
-                Ok(t) => t,
-                Err(e) => {
-                    eprintln!("bloom: summary failed: {e}");
-                    summary_by_hand(&seeds)
-                }
-            }
-        } else {
-            summary_by_hand(&seeds)
-        };
-        app.index.lock().unwrap_or_else(|p| p.into_inner()).put_summary(key, &text, &now(), &hash)?;
-    }
-    let (plants, _, mulch) = app.plants()?;
-    let all: Vec<_> = plants.into_iter().chain(mulch).collect();
-    app.bed_summary(key, &all)
-}
-
-async fn summary_by_llm(app: &App, key: &str, seeds: &[Seed]) -> Result<String> {
-    let a = app.almanac();
-    let mut newest: Vec<&Seed> = seeds.iter().collect();
-    newest.sort_by(|x, y| y.updated.cmp(&x.updated));
-    let material: String = newest
-        .iter()
-        .take(15)
-        .map(|s| format!("### {} (edited {})\n{}\n", if s.title.is_empty() { "Untitled" } else { &s.title }, &s.updated[..10.min(s.updated.len())], s.body.chars().take(700).collect::<String>()))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let prompt = format!(
-        "Today is {}. These are the notes in \"{}\".\n\n{material}\n\n\
-         Write a summary of all of them for their owner, in Markdown, using exactly these parts:\n\
-         **In short:** one sentence on what this is about and where it stands.\n\n\
-         **What's happening**\n- 2 to 5 short bullets: the main threads, with names, tickets and dates where they matter\n\n\
-         **Open threads**\n- unfinished to-dos and open questions (leave this part out if there are none)\n\n\
-         **Decisions**\n- decisions made (leave this part out if there are none)\n\n\
-         Write like a person taking notes: fragments, not full sentences. Use only facts from the notes.",
-        chrono::Local::now().format("%Y-%m-%d"),
-        app.bed_title(key)
-    );
-    let text = ollama(app).chat_text(a.model(Task::Writing), &gardener_system(a.persona), &prompt).await?;
-    Ok(text.trim().to_string())
-}
-
-/// Without the Gardener: what's there and what's open.
-fn summary_by_hand(seeds: &[Seed]) -> String {
-    let mut open = vec![];
-    for s in seeds {
-        for sp in text::sprouts(&s.id, &s.title, None, &s.body).into_iter().filter(|p| !p.done) {
-            open.push(format!("- {}{}", sp.text, sp.due.map(|d| format!(" (due {d})")).unwrap_or_default()));
-        }
-    }
-    let titles: Vec<String> = seeds.iter().take(8).map(|s| format!("- {}", if s.title.is_empty() { "Untitled seed" } else { &s.title })).collect();
-    let mut out = format!("**In short:** {} here.\n\n**What's here**\n{}", if seeds.len() == 1 { "1 seed".into() } else { format!("{} seeds", seeds.len()) }, titles.join("\n"));
-    if !open.is_empty() {
-        out.push_str(&format!("\n\n**Open threads**\n{}", open.into_iter().take(8).collect::<Vec<_>>().join("\n")));
-    }
-    out
-}
-
 /// Rewrites summaries whose fields or beds changed since they were written,
 /// up to `max`. Returns how many it rewrote.
 pub async fn refresh_summaries(app: &App, max: usize) -> usize {
@@ -630,7 +635,7 @@ pub async fn refresh_summaries(app: &App, max: usize) -> usize {
             break;
         }
         if app.bed_summary(&k, &plants).is_ok_and(|b| b.stale) {
-            let _ = summarize(app, &k, false).await;
+            let _ = crate::summary::summarize(app, &k, false).await;
             done += 1;
         }
     }
@@ -893,7 +898,7 @@ fn read_route(v: &Value, chunk: &str, candidates: &[RouteCandidate], seeds: &[Se
 /// (embeddings) and by words, then has the Gardener answer from those alone.
 pub async fn ask(app: &App, question: &str) -> Result<Answer> {
     if !check(app).await.ok {
-        crate::bail!("Asking needs the Gardener: start Ollama and try again.");
+        crate::bail!("Asking needs the Gardener: set up the Gardener in the Almanac and try again.");
     }
     let a = app.almanac();
     let o = ollama(app);
@@ -923,6 +928,7 @@ pub async fn ask(app: &App, question: &str) -> Result<Answer> {
         chrono::Local::now().format("%Y-%m-%d")
     );
     let answer = o.chat_text(a.model(Task::Ask), &gardener_system(a.persona), &prompt).await?.trim().to_string();
+    app.index.lock().unwrap_or_else(|p| p.into_inner()).log_work("answer", 1.0)?;
     Ok(Answer { answer, sources: seeds.iter().map(crate::app::summarize).collect() })
 }
 
@@ -940,7 +946,7 @@ pub async fn harvest(app: &App, days: i64) -> Result<Seed> {
         .filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && !s.body.trim().is_empty())
         .filter(|s| chrono::DateTime::parse_from_rfc3339(&s.updated).map(|t| t.with_timezone(&Utc).to_rfc3339() >= cutoff).unwrap_or(false))
         .collect();
-    let sprouts = app.sprouts(false)?;
+    let sprouts = app.sprouts(false, None)?;
     let start = (chrono::Local::now() - chrono::Duration::days(days - 1)).format("%b %-d");
     let end = chrono::Local::now().format("%b %-d, %Y");
     let title = format!("Harvest · {start}–{end}");
@@ -1026,81 +1032,39 @@ pub async fn sync_now(app: &App) -> Result<String> {
 
 /// Runs forever: tends and backs up on the Almanac's schedule, and once a
 /// day sends a reminder if plants need tending.
-pub async fn run_schedule(app: Arc<App>, notify: impl Fn(&str, &str) + Send + 'static) {
-    let mut last_tend = std::time::Instant::now();
-    let mut last_sync = std::time::Instant::now();
-    let mut last_nudge_day = String::new();
-    let mut last_daily = String::new();
-    let mut last_weekly = String::new();
-    let mut last_summaries = String::new();
+pub async fn run_schedule(app: Arc<App>, notify: impl Fn(&str, &str) + Send + 'static, open: impl Fn(serde_json::Value) + Send + 'static) {
+    let mut prompts = crate::day::PromptState::default();
+    // Reminders already announced: (note, when).
+    let mut told: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     // A first pass shortly after launch.
     tokio::time::sleep(Duration::from_secs(20)).await;
-    let _ = tend(&app, None).await;
+    if crate::automations::is_on(&app.almanac(), "tend") {
+        let _ = tend(&app, None).await;
+    }
     loop {
-        let a = app.almanac();
-        if a.auto_tend && last_tend.elapsed() >= Duration::from_secs(a.tend_every_minutes.max(1) * 60) {
-            last_tend = std::time::Instant::now();
-            let _ = tend(&app, None).await;
-            if a.auto_summaries {
-                refresh_summaries(&app, 3).await;
-            }
-            refresh_labels(&app, 12).await;
+        // Everything on a schedule (Automations), then what follows your day and your calendar.
+        crate::automations::tick(&app, &notify, &open).await;
+        if let Err(e) = crate::day::tick(&app, &mut prompts, &notify, &open).await {
+            eprintln!("bloom: daily prompts: {e}");
         }
-        if a.auto_sync && !a.github_remote.trim().is_empty() && last_sync.elapsed() >= Duration::from_secs(a.sync_every_minutes.max(5) * 60) {
-            last_sync = std::time::Instant::now();
-            let _ = sync_now(&app).await;
-        }
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let hour: u32 = chrono::Local::now().format("%H").to_string().parse().unwrap_or(0);
-        // Automatic reports: a daily wrap-up at 5pm on weekdays, a weekly summary Friday at 3pm.
-        let weekday = chrono::Local::now().format("%u").to_string().parse::<u32>().unwrap_or(1);
-        if a.auto_daily_report && weekday <= 5 && hour >= 17 && last_daily != today {
-            last_daily = today.clone();
-            if crate::workflows::workflows(&app).is_ok_and(|w| w.last.get("daily").is_none_or(|d| !d.starts_with(&today))) {
-                if let Ok(s) = crate::workflows::report(&app, "daily", crate::workflows::Scope::All).await {
-                    notify("Your daily wrap-up is ready 🌇", &s.title);
+        // Reminders you set on notes, when they come due (date-only ones from 9am).
+        if crate::automations::is_on(&app.almanac(), "reminders") {
+            for s in app.due_reminders() {
+                let Some(r) = s.remind.clone() else { continue };
+                if !r.contains('T') && hour < 9 {
+                    continue;
                 }
-            }
-        }
-        // Friday from 3pm, or later if the app was closed then (through Monday noon).
-        let since_friday = (weekday + 2) % 7;
-        let week_due = (since_friday == 0 && hour >= 15) || since_friday == 1 || since_friday == 2 || (since_friday == 3 && hour < 12);
-        let friday = (chrono::Local::now().date_naive() - chrono::Duration::days(since_friday as i64)).format("%Y-%m-%d").to_string();
-        if a.auto_weekly_report && week_due && last_weekly != friday {
-            last_weekly = friday.clone();
-            if crate::workflows::workflows(&app).is_ok_and(|w| w.last.get("weekly").is_none_or(|d| d.get(..10).unwrap_or("") < friday.as_str())) {
-                if let Ok(s) = crate::workflows::report(&app, "weekly", crate::workflows::Scope::All).await {
-                    notify("Your weekly summary is ready 🗓️", &s.title);
-                }
-            }
-        }
-        // Each morning: every summary that's out of date, so none waits on you.
-        if a.auto_summaries && today != last_summaries && hour >= 6 {
-            last_summaries = today.clone();
-            let n = refresh_summaries(&app, usize::MAX).await;
-            if n > 0 {
-                eprintln!("bloom: refreshed {n} summaries");
-            }
-        }
-        if today != last_nudge_day && hour >= 9 {
-            last_nudge_day = today;
-            if let Ok((_, nudges, _)) = app.plants() {
-                if let Some(first) = nudges.first() {
-                    let more = if nudges.len() > 1 { format!(" (and {} more)", nudges.len() - 1) } else { String::new() };
-                    notify("Your garden needs tending 🌱", &format!("{}{more}", first.message));
-                }
-            }
-            // A point to practice today, as a gentle reminder.
-            if let Ok(p) = crate::practice::practice(&app, 3) {
-                if let Some(c) = p.due.first() {
-                    let point: String = text::plain_text(&c.text).chars().take(110).collect();
-                    notify(&format!("Practice: {} 🔁", if c.seed_title.is_empty() { "a reminder" } else { &c.seed_title }), &point);
-                }
-            }
-            if let Ok(threads) = app.loose_threads() {
-                if let Some(t) = threads.first() {
-                    let more = if threads.len() > 1 { format!(" ({} loose threads to review)", threads.len()) } else { String::new() };
-                    notify("Talked about, never actioned 🔦", &format!("“{}” in {}{more}", t.text.chars().take(80).collect::<String>(), t.seed_title));
+                if told.insert((s.id.clone(), r.clone())) {
+                    let title = if s.title.is_empty() { "A note".to_string() } else { s.title.clone() };
+                    let again = match s.remind_every.as_deref() {
+                        Some("day") => " (every day)",
+                        Some("weekday") => " (every weekday)",
+                        Some("week") => " (every week)",
+                        Some("month") => " (every month)",
+                        _ => "",
+                    };
+                    notify("🔔 Reminder", &format!("{title}{again}"));
                 }
             }
         }

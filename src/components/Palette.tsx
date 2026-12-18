@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { TitleEntry } from "../lib/types";
+import { searchGuide } from "../lib/guide";
 
 export interface PaletteCommand {
   id: string;
@@ -71,6 +72,21 @@ export function Palette({
       .slice(0, 40)
       .map<Row>(({ n }) => ({ kind: "note", note: n, exact: !!q && n.title.trim().toLowerCase() === q.toLowerCase() }));
     if (q && !hits.some((r) => r.kind === "note" && r.exact)) hits.push({ kind: "create", title: q });
+    // "what is a bed", "compost"…: the Field Guide answers.
+    if (q.length >= 3) {
+      // A question ("what is a bed?") puts the answers above "Plant a new note".
+      const asked = /^(what|how|why|who|where|when)\b/i.test(q);
+      const at = asked ? hits.findIndex((r) => r.kind === "create") : -1;
+      const answers: Row[] = [];
+      for (const t of searchGuide(q).slice(0, 3)) {
+        answers.push({
+          kind: "command",
+          cmd: { id: `guide-${t.id}`, label: `Field Guide: ${t.question}`, icon: t.icon, run: () => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "guide", topic: t.id } })) },
+        });
+      }
+      if (at >= 0) hits.splice(at, 0, ...answers);
+      else hits.push(...answers);
+    }
     return hits;
   }, [asCommands, q, notes, commands]);
 

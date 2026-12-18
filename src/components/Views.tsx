@@ -1,12 +1,14 @@
 // Full-page views other than the editor: Today, a Bed, Sprouts and plain lists.
 
+import { focusText } from "../lib/wrapup";
 import { PracticeCard } from "./Practice";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BedSummaryPanel } from "./Insights";
 import { api } from "../lib/api";
 import type { Bed, BedRef, CalendarEvent, GardenTree, SeedSummary, Sprout, Today } from "../lib/types";
 import { formatDay, formatTime } from "../lib/format";
 import { relativeDateLabel } from "../editor/dates";
+import { Inline } from "./Rich";
 
 export function SeedList({ seeds, onOpen, empty }: { seeds: SeedSummary[]; onOpen: (id: string) => void; empty: string }) {
   if (!seeds.length) return <p className="muted">{empty}</p>;
@@ -21,7 +23,7 @@ export function SeedList({ seeds, onOpen, empty }: { seeds: SeedSummary[]; onOpe
             </strong>
             <span className="muted small-text">{formatDay(s.created)}</span>
           </div>
-          <div className="muted snippet">{s.snippet}</div>
+          <Inline className="muted snippet" text={s.snippet} />
           <div className="seed-card-meta">
             {s.open_sprouts > 0 && <span className="pill">🌱 {s.open_sprouts}</span>}
             {s.markers.map((m) => (
@@ -105,7 +107,7 @@ export function TodayView(props: {
   onNotesFor: (event: CalendarEvent) => void;
   onNewSeed: () => void;
   onToggleSprout: (s: Sprout, done: boolean) => void;
-  onGo: (view: "review" | "thorns" | "practice") => void;
+  onGo: (view: "review" | "thorns" | "practice" | "morning" | "wrapup") => void;
   onMulch: (id: string) => void;
 }) {
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
@@ -135,7 +137,18 @@ export function TodayView(props: {
           <div className="muted">{greeting} 🌱</div>
           <h1>{new Date().toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</h1>
         </div>
-        <button onClick={props.onNewSeed}>＋ New seed</button>
+        <div className="today-head-actions">
+          {hour < 14 ? (
+            <button className="ghost" onClick={() => props.onGo("morning")} title="Yesterday, this week, today's meetings and what's due">
+              ☀️ Morning brief
+            </button>
+          ) : (
+            <button className="ghost" onClick={() => props.onGo("wrapup")} title="What you did today, and tomorrow's focus">
+              🌇 Wrap up my day
+            </button>
+          )}
+          <button onClick={props.onNewSeed}>＋ New seed</button>
+        </div>
       </div>
 
       {today && today.due.length > 0 && (
@@ -185,13 +198,24 @@ export function TodayView(props: {
             <>
               <h3>🔔 You asked to be reminded</h3>
               <ul className="plain-list">
-                {today.reminders.map((r) => (
-                  <li key={r.id}>
-                    <button className="link-button" onClick={() => props.onOpen(r.id)}>
-                      {r.title || "Untitled seed"}
-                    </button>
-                  </li>
-                ))}
+                {today.reminders.map((r) => {
+                  const drop = () => setToday({ ...today, reminders: today.reminders.filter((x) => x.id !== r.id) });
+                  return (
+                    <li key={r.id} className="reminder-row">
+                      <button className="link-button" onClick={() => props.onOpen(r.id)}>
+                        {r.title || "Untitled seed"}
+                      </button>
+                      <span className="row-actions">
+                        <button className="ghost small" title="Done (a repeating reminder moves to its next time)" onClick={() => void api.reminderDone(r.id).then(drop)}>
+                          ✓ Done
+                        </button>
+                        <button className="ghost small" title="Remind me again in an hour" onClick={() => void api.reminderLater(r.id, 60).then(drop)}>
+                          ⏰ In an hour
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
@@ -220,7 +244,7 @@ export function TodayView(props: {
               <button className="link-button focus-title" onClick={() => props.onOpen(today.rediscover!.seed.id)}>
                 {today.rediscover.seed.title || "Untitled seed"}
               </button>
-              <p className="snippet muted">{today.rediscover.seed.snippet}</p>
+              <p className="snippet muted"><Inline text={today.rediscover.seed.snippet} /></p>
               <div className="row-actions">
                 <button className="small" onClick={() => props.onOpen(today.rediscover!.seed.id)}>
                   ☀️ Tend it
@@ -311,7 +335,7 @@ export function BedView(props: {
   sprouts: Sprout[];
 }) {
   const { bed } = props;
-  const open = props.sprouts.filter((s) => s.bed === bed.slug && !s.done);
+  const { rows: open, toggle } = useLingering(props.sprouts.filter((s) => s.bed === bed.slug && !s.done), props.onToggleSprout);
   return (
     <div className="page">
       <div className="page-head">
@@ -330,7 +354,7 @@ export function BedView(props: {
       {open.length > 0 && (
         <>
           <h2>Open sprouts</h2>
-          <SproutRows sprouts={open} onToggle={props.onToggleSprout} onOpen={props.onOpen} showSeed />
+          <SproutRows sprouts={open} onToggle={toggle} onOpen={props.onOpen} showSeed />
         </>
       )}
 
@@ -341,6 +365,55 @@ export function BedView(props: {
 }
 
 // ------------------------------------------------------------ Sprouts
+
+/** How long a bloomed sprout stays on the Sprouts page. */
+export const RECENT_BLOOM_DAYS = 14;
+
+const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** The first day (YYYY-MM-DD) that still counts as recently bloomed. */
+export function recentBloomSince(now = new Date()) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - RECENT_BLOOM_DAYS);
+  return localDay(d);
+}
+
+/** "today", "yesterday", "Tue", or "Dec 3". */
+function bloomedLabel(day: string, now = new Date()) {
+  const today = localDay(now);
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  if (day === today) return "today";
+  if (day === localDay(y)) return "yesterday";
+  const d = new Date(`${day}T12:00:00`);
+  const days = (now.getTime() - d.getTime()) / 86400000;
+  return days < 7 ? d.toLocaleDateString(undefined, { weekday: "short" }) : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+/** Newest bloom first. */
+const byBloom = (a: Sprout, b: Sprout) => (b.done_on ?? "").localeCompare(a.done_on ?? "");
+
+const sproutKey = (s: Sprout) => `${s.seed_id}:${s.line}`;
+
+/** Open sprouts, plus the ones you tick off while you're here: those stay in
+ * place, struck through, until you leave the page, so you can work down the
+ * list and undo a slip. */
+export function useLingering(open: Sprout[], onToggle: (s: Sprout, done: boolean) => void) {
+  const [ticked, setTicked] = useState<Map<string, Sprout>>(new Map());
+  const order = useRef(new Map<string, number>());
+  for (const s of open) if (!order.current.has(sproutKey(s))) order.current.set(sproutKey(s), order.current.size);
+  const rows = [...open.filter((s) => !ticked.has(sproutKey(s))), ...ticked.values()].sort((a, b) => order.current.get(sproutKey(a))! - order.current.get(sproutKey(b))!);
+  const toggle = (s: Sprout, done: boolean) => {
+    setTicked((t) => {
+      const next = new Map(t);
+      if (done) next.set(sproutKey(s), { ...s, done: true, done_on: localDay(new Date()) });
+      else next.delete(sproutKey(s));
+      return next;
+    });
+    onToggle(s, done);
+  };
+  return { rows, toggle, ticked };
+}
 
 function SproutRows(props: {
   sprouts: Sprout[];
@@ -353,8 +426,9 @@ function SproutRows(props: {
       {props.sprouts.map((s) => (
         <li key={`${s.seed_id}:${s.line}`} className={s.done ? "done" : ""}>
           <input type="checkbox" checked={s.done} onChange={(e) => props.onToggle(s, e.target.checked)} />
-          <span className="sprout-text">{s.text}</span>
-          {s.due && <span className="chip chip-date">📅 {relativeDateLabel(s.due)}</span>}
+          <Inline className="sprout-text" text={focusText(s.text)} />
+          {s.due && !s.done && <span className="chip chip-date">📅 {relativeDateLabel(s.due)}</span>}
+          {s.done && s.done_on && <span className="muted small-text bloomed-on">🌸 {bloomedLabel(s.done_on)}</span>}
           {props.showSeed && (
             <button className="link-button muted" onClick={() => props.onOpen(s.seed_id)}>
               {s.seed_title || "Untitled seed"}
@@ -372,9 +446,12 @@ export function SproutsView(props: {
   setShowDone: (v: boolean) => void;
   onToggle: (s: Sprout, done: boolean) => void;
   onOpen: (id: string) => void;
+  onAllBloomed: () => void;
 }) {
+  const { rows: open, toggle, ticked } = useLingering(props.sprouts.filter((s) => !s.done), props.onToggle);
+  const bloomed = props.sprouts.filter((s) => s.done && !ticked.has(sproutKey(s))).sort(byBloom);
   const groups = new Map<string, Sprout[]>();
-  for (const s of props.sprouts) {
+  for (const s of open) {
     const key = s.bed ?? "Seedbed";
     groups.set(key, [...(groups.get(key) ?? []), s]);
   }
@@ -385,17 +462,85 @@ export function SproutsView(props: {
     <div className="page">
       <div className="page-head">
         <h1>🌱 Sprouts</h1>
-        <label className="toggle">
-          <input type="checkbox" checked={props.showDone} onChange={(e) => props.setShowDone(e.target.checked)} /> Show bloomed
-        </label>
+        <div className="row">
+          <label className="toggle" title={`Sprouts you ticked off in the last ${RECENT_BLOOM_DAYS} days`}>
+            <input type="checkbox" checked={props.showDone} onChange={(e) => props.setShowDone(e.target.checked)} /> Show recently bloomed
+          </label>
+          <button className="ghost small" onClick={props.onAllBloomed}>
+            🌸 Everything that bloomed
+          </button>
+        </div>
       </div>
-      {props.sprouts.length === 0 && (
-        <p className="muted">No open sprouts. Type [] in any seed to plant one.</p>
-      )}
+      {open.length === 0 && <p className="muted">No open sprouts. Type [] in any seed to plant one.</p>}
       {[...groups.entries()].map(([bed, list]) => (
         <div key={bed}>
           <h2>{bed === "Seedbed" ? "Seedbed" : `#${bed}`}</h2>
-          <SproutRows sprouts={list.sort(byDue)} onToggle={props.onToggle} onOpen={props.onOpen} showSeed />
+          <SproutRows sprouts={list.sort(byDue)} onToggle={toggle} onOpen={props.onOpen} showSeed />
+        </div>
+      ))}
+      {props.showDone && (
+        <div className="recent-blooms">
+          <h2>🌸 Bloomed in the last 2 weeks</h2>
+          {bloomed.length ? (
+            <SproutRows sprouts={bloomed} onToggle={props.onToggle} onOpen={props.onOpen} showSeed />
+          ) : (
+            <p className="muted">Nothing ticked off in the last 2 weeks.</p>
+          )}
+          <button className="link-button" onClick={props.onAllBloomed}>
+            See everything that ever bloomed →
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Every sprout ever ticked off, newest first by month, with a filter. */
+export function BloomedView(props: {
+  onToggle: (s: Sprout, done: boolean) => void;
+  onOpen: (id: string) => void;
+  onBack: () => void;
+  /** Changes when sprouts change elsewhere, to reload. */
+  refreshKey: unknown;
+}) {
+  const [all, setAll] = useState<Sprout[] | null>(null);
+  const [filter, setFilter] = useState("");
+  useEffect(() => {
+    api
+      .sprouts(true)
+      .then((sp) => setAll(sp.filter((s) => s.done).sort(byBloom)))
+      .catch(() => setAll([]));
+  }, [props.refreshKey]);
+
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = (all ?? []).filter((s) => words.every((w) => `${s.text} ${s.seed_title} ${s.bed ?? ""}`.toLowerCase().includes(w)));
+  const months = new Map<string, Sprout[]>();
+  for (const s of shown) {
+    const key = s.done_on?.slice(0, 7) ?? "";
+    months.set(key, [...(months.get(key) ?? []), s]);
+  }
+  const monthName = (k: string) =>
+    k ? new Date(`${k}-15T12:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" }) : "Date unknown";
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <button className="link-button muted" onClick={props.onBack}>
+            ← Sprouts
+          </button>
+          <h1>🌸 Everything that bloomed</h1>
+          <p className="muted">{all ? `${all.length} sprouts ticked off, newest first.` : "Gathering…"}</p>
+        </div>
+        <input className="bloomed-filter" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      </div>
+      {all && shown.length === 0 && <p className="muted">{all.length ? "Nothing matches." : "Nothing has bloomed yet."}</p>}
+      {[...months.entries()].map(([k, list]) => (
+        <div key={k}>
+          <h2>
+            {monthName(k)} <span className="muted small-text">· {list.length}</span>
+          </h2>
+          <SproutRows sprouts={list} onToggle={props.onToggle} onOpen={props.onOpen} showSeed />
         </div>
       ))}
     </div>
@@ -437,7 +582,7 @@ export function ListView(props: {
                   Restore
                 </button>
               </div>
-              <div className="muted snippet">{s.snippet}</div>
+              <Inline className="muted snippet" text={s.snippet} />
             </div>
           ))}
           {seeds.length === 0 && <p className="muted">The compost heap is empty.</p>}

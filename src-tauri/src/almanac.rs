@@ -18,11 +18,23 @@ pub struct Almanac {
     pub auto_daily_report: bool,
     /// Write a weekly summary on Friday afternoons.
     pub auto_weekly_report: bool,
+    /// The Gardener's daily prompts, timed by the rhythm it learns from you.
+    /// (Older settings: automations below take over once you change one.)
+    pub rhythm: RhythmSettings,
+    /// Each automation's switch and schedule, and the reports you added; see automations.rs.
+    pub automations: std::collections::BTreeMap<String, crate::automations::AutoSetting>,
     /// Keep the Gardener's field and bed summaries current: rewrite a few
     /// after changes, and all that are out of date each morning.
     pub auto_summaries: bool,
     pub garden_path: String,
     pub ollama_url: String,
+    /// Which AI the Gardener writes with: "ollama" (on this computer, the
+    /// default), "anthropic" (Claude), "openai" (ChatGPT) or "compatible"
+    /// (any server with an OpenAI-style API). Embeddings always stay in Ollama.
+    pub provider: String,
+    /// Models for each online provider, kept apart so switching back and
+    /// forth doesn't lose them.
+    pub cloud: CloudSettings,
     /// The default model, for anything without its own below.
     pub chat_model: String,
     pub embed_model: String,
@@ -43,6 +55,10 @@ pub struct Almanac {
     pub confluence_base_url: String,
     pub slack_style_bold: bool,
     pub quick_capture_shortcut: String,
+    /// "system", "light" or "dark".
+    pub theme: String,
+    /// Turning meetings into outcomes as they happen. Off until you turn it on.
+    pub listen: ListenSettings,
 }
 
 /// Which model does what. Quick jobs run often and in the background, so a
@@ -60,6 +76,80 @@ pub struct TaskModels {
     pub ask: String,
 }
 
+/// Prompts timed to your day. Empty times mean "when the Gardener has learned you start or wrap up".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RhythmSettings {
+    /// A morning brief: yesterday, this week, today's meetings and what's due.
+    pub morning_brief: bool,
+    /// An end-of-day wrap-up of what you did, and tomorrow's focus.
+    pub wrapup: bool,
+    /// A nudge when a meeting ends and nothing was written for it.
+    pub meeting_nudge: bool,
+    /// "HH:MM" to fix the time yourself.
+    pub morning_at: String,
+    pub wrapup_at: String,
+}
+
+impl Default for RhythmSettings {
+    fn default() -> Self {
+        RhythmSettings { morning_brief: true, wrapup: true, meeting_nudge: true, morning_at: String::new(), wrapup_at: String::new() }
+    }
+}
+
+/// Transcribing meetings; see listen.rs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ListenSettings {
+    pub on: bool,
+    /// When another app starts using the microphone: "ask", "always" or "never" start.
+    pub prompt: String,
+    /// Hear what other people say on a call, not just your microphone.
+    pub call_audio: bool,
+    /// What turns speech into text: "local" (on this Mac), "openai", or
+    /// "compatible" (the OpenAI-style server in `cloud.compatible_url`).
+    pub service: String,
+    /// The service's speech model; unused on this Mac.
+    pub model: String,
+}
+
+impl Default for ListenSettings {
+    fn default() -> Self {
+        ListenSettings { on: false, prompt: "ask".into(), call_audio: true, service: "local".into(), model: String::new() }
+    }
+}
+
+/// The models picked for each online provider.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CloudSettings {
+    pub anthropic: CloudModels,
+    pub openai: CloudModels,
+    pub compatible: CloudModels,
+    /// The address of an OpenAI-style server, e.g. http://localhost:1234/v1.
+    pub compatible_url: String,
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        CloudSettings {
+            anthropic: CloudModels { model: "claude-opus-5-5".into(), quick: String::new() },
+            openai: CloudModels::default(),
+            compatible: CloudModels::default(),
+            compatible_url: String::new(),
+        }
+    }
+}
+
+/// A main model, and optionally a smaller one for quick background jobs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CloudModels {
+    pub model: String,
+    /// For quick jobs and organizing; empty means `model`.
+    pub quick: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Task {
     Quick,
@@ -71,6 +161,12 @@ pub enum Task {
 impl Almanac {
     /// The model for a kind of task: its own, or the default.
     pub fn model(&self, task: Task) -> &str {
+        if let Some(c) = self.cloud_models() {
+            return match task {
+                Task::Quick | Task::Organize if !c.quick.trim().is_empty() => &c.quick,
+                _ => &c.model,
+            };
+        }
         let own = match task {
             Task::Quick => &self.models.quick,
             Task::Organize => &self.models.organize,
@@ -84,8 +180,21 @@ impl Almanac {
         }
     }
 
+    /// The online provider's models, or `None` when the Gardener runs in Ollama.
+    pub fn cloud_models(&self) -> Option<&CloudModels> {
+        match self.provider.as_str() {
+            "anthropic" => Some(&self.cloud.anthropic),
+            "openai" => Some(&self.cloud.openai),
+            "compatible" => Some(&self.cloud.compatible),
+            _ => None,
+        }
+    }
+
     /// Every model in use, for checking they're installed.
     pub fn all_models(&self) -> Vec<&str> {
+        if self.cloud_models().is_some() {
+            return vec![self.embed_model.as_str()];
+        }
         let mut v = vec![self.chat_model.as_str(), self.embed_model.as_str()];
         for t in [Task::Quick, Task::Organize, Task::Writing, Task::Ask] {
             v.push(self.model(t));
@@ -104,8 +213,12 @@ impl Default for Almanac {
             auto_daily_report: false,
             auto_weekly_report: false,
             auto_summaries: true,
+            rhythm: RhythmSettings::default(),
+            automations: Default::default(),
             garden_path: "~/BloomGarden".into(),
             ollama_url: "http://localhost:11434".into(),
+            provider: "ollama".into(),
+            cloud: CloudSettings::default(),
             chat_model: "llama3.1:8b".into(),
             embed_model: "nomic-embed-text".into(),
             models: TaskModels::default(),
@@ -121,6 +234,8 @@ impl Default for Almanac {
             confluence_base_url: String::new(),
             slack_style_bold: true,
             quick_capture_shortcut: "CommandOrControl+Shift+Space".into(),
+            theme: "system".into(),
+            listen: ListenSettings::default(),
         }
     }
 }

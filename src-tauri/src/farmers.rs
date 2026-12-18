@@ -28,8 +28,30 @@ pub struct Farmer {
     /// System -> handle: email, slack, jira, github…
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handles: BTreeMap<String, String>,
+    /// Job title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// Who they work for, if not your company.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
+    /// Department or team.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub department: Option<String>,
+    /// Who they report to, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
+    /// What they're responsible for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duties: Option<String>,
+    /// Products, features or systems they work on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<String>,
+    /// What to go to them for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ask_about: Vec<String>,
+    /// Where, or their time zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     /// Added by hand (vs. found in your notes).
@@ -182,8 +204,23 @@ impl Roster {
             }
         }
         t.pinned |= src.pinned;
-        if t.role.is_none() {
-            t.role = src.role;
+        let fill = |a: &mut Option<String>, b: Option<String>| {
+            if a.is_none() {
+                *a = b;
+            }
+        };
+        fill(&mut t.role, src.role);
+        fill(&mut t.company, src.company);
+        fill(&mut t.department, src.department);
+        fill(&mut t.manager, src.manager);
+        fill(&mut t.duties, src.duties);
+        fill(&mut t.location, src.location);
+        for (mine, theirs) in [(&mut t.products, src.products), (&mut t.ask_about, src.ask_about)] {
+            for x in theirs {
+                if !mine.iter().any(|m| m.to_lowercase() == x.to_lowercase()) {
+                    mine.push(x);
+                }
+            }
         }
         if t.notes.is_none() {
             t.notes = src.notes;

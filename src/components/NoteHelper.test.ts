@@ -24,3 +24,28 @@ describe("practice notes", () => {
     expect(looksLikePractice("- [ ] send doc\n- [ ] book room\n- [ ] ping sam", false)).toBe(false);
   });
 });
+
+describe("nudges by kind of note", () => {
+  const long = "Talked about the migration and how the team is doing with the new on-call rotation, plus hiring for the platform team and the budget for next year.";
+  it("a 1:1 gets talking points, never value or a next action", async () => {
+    const { nudgesFor } = await import("./NoteHelper");
+    const ids = nudgesFor(long, "gfd", true, "one-on-one", "Sarah").map((n) => n.id);
+    expect(ids[0]).toBe("talking");
+    expect(ids).not.toContain("value");
+    expect(ids).not.toContain("next");
+    expect(ids).not.toContain("actions");
+  });
+  it("a project still asks for value and a next action", async () => {
+    const { nudgesFor } = await import("./NoteHelper");
+    const ids = nudgesFor(long, "gfd", false, "project").map((n) => n.id);
+    expect(ids).toContain("value");
+    expect(ids).toContain("next");
+  });
+});
+
+describe("a prepared 1:1", () => {
+  it("doesn't offer talking points it already has", () => {
+    const body = "## Talking points with Dana\n- Thank them for the rollout and ask how the on-call change is landing with the team this week.";
+    expect(nudgesFor(body, "gfd", false, "one-on-one", "Dana").map((n) => n.id)).not.toContain("talking");
+  });
+});

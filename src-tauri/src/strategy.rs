@@ -12,7 +12,7 @@ pub enum Strategy {
     Topics,
     /// Projects, Areas, Resources, Archive (Tiago Forte).
     Para,
-    /// Get Fertilizer Done: value first, finish before you start.
+    /// Get Manure Done: value first, finish before you start.
     #[serde(alias = "gtd")]
     Gfd,
     /// A slip-box of linked, atomic notes (Niklas Luhmann).
@@ -26,6 +26,14 @@ pub struct Bucket {
     pub title: &'static str,
     /// Used both in the UI and to tell the Gardener what goes here.
     pub description: &'static str,
+    /// Where the field sits on the farm, as a compass point seen from the
+    /// front: what matters most now is forward and to the right (se), what
+    /// rests is behind and to the left. The Nursery is always nw.
+    pub place: &'static str,
+    /// How many beds (projects) it holds comfortably. None: no limit.
+    pub limit: Option<usize>,
+    /// Resting fields (parked, archive) don't count toward an overcrowded farm.
+    pub rests: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,7 +95,7 @@ impl Strategy {
                 emoji: "🗂️",
                 tagline: "A handful of subjects. Every note sits under what it's about.",
                 best_for: "Getting started, or if you want the least structure possible.",
-                buckets: vec![Bucket { slug: "topics", title: "Topics", description: "Every subject you write about." }],
+                buckets: vec![Bucket { slug: "topics", title: "Topics", description: "Every subject you write about.", place: "se", limit: None, rests: false }],
                 format_rules: "Short bullets and fragments. Group related lines under a bold label if there are several threads.",
                 review_focus: "ideas, questions and follow-ups that went quiet",
                 tips: vec![
@@ -117,10 +125,10 @@ Keep **one level** of organization: a few broad subjects (a project, a team, a p
                 tagline: "Sort by how actionable it is: Projects, Areas, Resources, Archive.",
                 best_for: "Work with clear projects and deadlines, alongside ongoing responsibilities.",
                 buckets: vec![
-                    Bucket { slug: "projects", title: "Projects", description: "Short-term efforts with a goal and an end: a launch, a migration, a hire." },
-                    Bucket { slug: "areas", title: "Areas", description: "Ongoing responsibilities with no end date: your team, on-call, hiring, health." },
-                    Bucket { slug: "resources", title: "Resources", description: "Reference and interests: how-tos, research, ideas to keep for later." },
-                    Bucket { slug: "archive", title: "Archive", description: "Finished or paused projects and anything inactive." },
+                    Bucket { slug: "projects", title: "Projects", description: "Short-term efforts with a goal and an end: a launch, a migration, a hire.", place: "se", limit: Some(5), rests: false },
+                    Bucket { slug: "areas", title: "Areas", description: "Ongoing responsibilities with no end date: your team, on-call, hiring, health.", place: "ne", limit: None, rests: false },
+                    Bucket { slug: "resources", title: "Resources", description: "Reference and interests: how-tos, research, ideas to keep for later.", place: "sw", limit: None, rests: true },
+                    Bucket { slug: "archive", title: "Archive", description: "Finished or paused projects and anything inactive.", place: "w", limit: None, rests: true },
                 ],
                 format_rules: "Short bullets. If the piece belongs to a project, lead with the outcome or status in one bold line, then the details.",
                 review_focus: "stalled projects, threads with no epic, and projects ready to archive",
@@ -153,15 +161,15 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
             },
             Strategy::Gfd => StrategyGuide {
                 key: self,
-                name: "GFD",
+                name: "GMD",
                 emoji: "🚜",
-                tagline: "Get Fertilizer Done: deliver value first, finish before you start, cut the rest.",
+                tagline: "Get Manure Done: deliver value first, finish before you start, cut the rest.",
                 best_for: "A firehose of work where shipping what matters beats tracking everything.",
                 buckets: vec![
-                    Bucket { slug: "shipping", title: "Shipping", description: "The few things delivering value right now. Keep it to about three." },
-                    Bucket { slug: "next-up", title: "Next Up", description: "Valuable work queued to ship next, most valuable first." },
-                    Bucket { slug: "blocked", title: "Blocked", description: "Stuck on someone or something else: chase it or drop it." },
-                    Bucket { slug: "parked", title: "Parked", description: "Not worth doing now: ideas, nice-to-haves and reference." },
+                    Bucket { slug: "shipping", title: "Shipping", description: "The few things delivering value right now. Keep it to about three.", place: "se", limit: Some(3), rests: false },
+                    Bucket { slug: "next-up", title: "Next Up", description: "Valuable work queued to ship next, most valuable first.", place: "ne", limit: Some(3), rests: false },
+                    Bucket { slug: "blocked", title: "Blocked", description: "Stuck on someone or something else: chase it or drop it.", place: "e", limit: Some(3), rests: false },
+                    Bucket { slug: "parked", title: "Parked", description: "Not worth doing now: ideas, nice-to-haves and reference.", place: "sw", limit: None, rests: true },
                 ],
                 format_rules: "Lead with one bold line `**Value:**` saying who benefits and how (only if the piece says so; otherwise `**Value:** ?`). \
                     Then the next action as a `- [ ]` line starting with a verb. Move nice-to-haves to a final `Later:` line. Cut filler.",
@@ -182,7 +190,7 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                 ]
                 .concat(),
                 tutorial: r#"### The idea
-**Get Fertilizer Done** is the no-nonsense cousin of *Getting Things Done*. Tracking everything isn't the goal; **delivering value** is. Everything else is compost.
+**Get Manure Done** is the no-nonsense cousin of *Getting Things Done*. Tracking everything isn't the goal; **delivering value** is. Everything else is compost.
 
 1. **Value first.** Every piece of work answers *who benefits, and how?* If nobody can say, it's **Parked**.
 2. **Finish before you start.** Keep **Shipping** to about **three** things. Something new only starts when something ships.
@@ -213,8 +221,8 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                 tagline: "A slip-box of small, linked notes: one idea each, connected to others.",
                 best_for: "Thinking, research and writing, where ideas build on each other.",
                 buckets: vec![
-                    Bucket { slug: "slip-box", title: "Slip-box", description: "Permanent notes: one idea each, in your own words, linked to others." },
-                    Bucket { slug: "sources", title: "Sources", description: "Literature notes: what a meeting, doc, talk or article said." },
+                    Bucket { slug: "slip-box", title: "Slip-box", description: "Permanent notes: one idea each, in your own words, linked to others.", place: "se", limit: None, rests: false },
+                    Bucket { slug: "sources", title: "Sources", description: "Literature notes: what a meeting, doc, talk or article said.", place: "ne", limit: None, rests: false },
                 ],
                 format_rules: "One idea per note. State the idea as a short claim in bold on the first line, then 2 to 4 bullets of reasoning in the author's words. Name related notes as `[[Title]]` only if they are given.",
                 review_focus: "orphan notes with no links, and notes holding several ideas that should be split",

@@ -5,9 +5,12 @@
 
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { Answer, FarmerSummary, SearchHit, ThemeSummary } from "../lib/types";
+import { loadRecent, remember, saveRecent } from "../lib/recent";
+import type { Conversation, FarmerSummary, SearchHit, ThemeSummary } from "../lib/types";
+import { renderCited } from "./Converse";
+import { richClick } from "./Rich";
 
-type Row = { kind: "ask" } | { kind: "seed"; hit: SearchHit } | { kind: "farmer"; f: FarmerSummary } | { kind: "theme"; t: ThemeSummary };
+type Row = { kind: "recent"; q: string } | { kind: "ask" } | { kind: "seed"; hit: SearchHit } | { kind: "farmer"; f: FarmerSummary } | { kind: "theme"; t: ThemeSummary };
 
 interface Props {
   onOpen: (id: string) => void;
@@ -20,18 +23,35 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState(0);
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  // Asking here starts a saved conversation, to carry on in Ask.
+  const [convo, setConvo] = useState<Conversation | null>(null);
+  const last = convo?.turns[convo.turns.length - 1];
+  const answer = last ? { answer: last.text, sources: last.sources ?? [] } : null;
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
+  const [recent, setRecent] = useState<string[]>(loadRecent);
+
+  /** Keeps a search at the top of the history. */
+  const note = (q: string) => {
+    const next = remember(recent, q);
+    setRecent(next);
+    saveRecent(next);
+  };
+  const forget = (q: string) => {
+    const next = recent.filter((s) => s !== q);
+    setRecent(next);
+    saveRecent(next);
+  };
 
   const ask = async () => {
     const q = query.trim();
     if (!q) return;
+    note(q);
     setAsking(true);
-    setAnswer(null);
+    setConvo(null);
     setAskError("");
     try {
-      setAnswer(await api.askGarden(q));
+      setConvo(await api.converse(null, { kind: "all" }, q));
     } catch (e) {
       setAskError(String(e));
     } finally {
@@ -42,7 +62,9 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
   useEffect(() => {
     const q = query.trim();
     if (!q) {
-      setRows([]);
+      // An empty box lists recent searches, newest first.
+      setRows(recent.map((r) => ({ kind: "recent" as const, q: r })));
+      setSelected(0);
       return;
     }
     const t = window.setTimeout(async () => {
@@ -72,11 +94,13 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       setSelected(0);
     }, 120);
     return () => window.clearTimeout(t);
-  }, [query]);
+  }, [query, recent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (row?: Row) => {
     if (!row) return;
+    if (row.kind === "recent") return setQuery(row.q);
     if (row.kind === "ask") return void ask();
+    note(query);
     if (row.kind === "seed") onOpen(row.hit.id);
     else if (row.kind === "farmer") onFarmer(row.f.farmer.id);
     else onTheme(row.t.slug);
@@ -106,7 +130,29 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
             {askError && <div className="muted">{askError}</div>}
             {answer && (
               <>
-                <div className="ask-text">{renderCited(answer.answer, answer.sources, (id) => (onOpen(id), onClose()))}</div>
+                <div
+                  className="ask-text rich"
+                  onClick={(e) => {
+                    const n = (e.target as HTMLElement).closest<HTMLElement>("[data-cite]")?.dataset.cite;
+                    const src = n ? answer.sources[Number(n) - 1] : undefined;
+                    if (src) (onOpen(src.id), onClose());
+                    else {
+                      // A person, theme or [[link]] in the answer goes there.
+                      richClick(e);
+                      if (e.defaultPrevented) onClose();
+                    }
+                  }}
+                  dangerouslySetInnerHTML={{ __html: renderCited(answer.answer, answer.sources.length) }}
+                />
+                <button
+                  className="link-button small-text ask-continue"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "ask", id: convo!.id } }));
+                    onClose();
+                  }}
+                >
+                  Continue this conversation →
+                </button>
                 {answer.sources.length > 0 && (
                   <div className="ask-sources">
                     {answer.sources.map((s, i) => (
@@ -121,14 +167,39 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
           </div>
         )}
         <div className="palette-results">
+          {rows[0]?.kind === "recent" && !answer && !asking && (
+            <div className="palette-section">
+              <span>Recent</span>
+              <button className="link-button" onClick={() => (setRecent([]), saveRecent([]))}>
+                Clear
+              </button>
+            </div>
+          )}
           {rows.map((r, i) => (
             <button
-              key={r.kind === "ask" ? "ask" : r.kind === "seed" ? r.hit.id : r.kind === "farmer" ? `f:${r.f.farmer.id}` : `t:${r.t.slug}`}
+              key={r.kind === "recent" ? `r:${r.q}` : r.kind === "ask" ? "ask" : r.kind === "seed" ? r.hit.id : r.kind === "farmer" ? `f:${r.f.farmer.id}` : `t:${r.t.slug}`}
               className={`palette-hit ${i === selected ? "selected" : ""}`}
               onMouseEnter={() => setSelected(i)}
               onClick={() => choose(r)}
             >
-              {r.kind === "ask" ? (
+              {r.kind === "recent" ? (
+                <div className="recent-row">
+                  <span>
+                    <span className="muted">{r.q.endsWith("?") || r.q.split(/\s+/).length >= 3 ? "🌿" : "🕘"}</span> {r.q}
+                  </span>
+                  <span
+                    className="recent-forget"
+                    role="button"
+                    title="Remove from history"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      forget(r.q);
+                    }}
+                  >
+                    ×
+                  </span>
+                </div>
+              ) : r.kind === "ask" ? (
                 <div>
                   <strong>🌿 Ask the Gardener</strong>
                   <span className="muted small-text"> · answers from your notes, with sources (⌘↵)</span>
@@ -165,21 +236,6 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       </div>
     </div>
   );
-}
-
-/** The answer's text with [1]-style citations as links to the notes. */
-function renderCited(text: string, sources: { id: string }[], open: (id: string) => void) {
-  return text.split(/(\[\d+\])/g).map((part, i) => {
-    const n = /^\[(\d+)\]$/.exec(part);
-    const src = n ? sources[Number(n[1]) - 1] : undefined;
-    return src ? (
-      <button key={i} className="cite" onClick={() => open(src.id)}>
-        {part}
-      </button>
-    ) : (
-      <span key={i}>{part}</span>
-    );
-  });
 }
 
 /** Escape everything, then allow back only the <b> tags used for highlighting. */

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Bloom listens to a meeting only while you are transcribing it, to note what was agreed. Audio is never saved.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Bloom hears the other people on a call only while you are transcribing it, to note what was agreed. Audio is never saved.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Bloom turns a meeting into text on this Mac while you are transcribing it. The text is thrown away once the outcomes are noted.</string>
+</dict>
+</plist>

@@ -9,9 +9,14 @@ const SERVICE: &str = "bloom-notes";
 pub const KNOWN: &[&str] = &[
     "google_client_secret",
     "google_refresh_token",
+    "google_directory_token",
+    "slack_token",
     "jira_token",
     "confluence_token",
     "github_token",
+    "anthropic_api_key",
+    "openai_api_key",
+    "compatible_api_key",
 ];
 
 fn entry(name: &str) -> Result<keyring::Entry> {

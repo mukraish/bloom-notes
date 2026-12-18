@@ -32,6 +32,8 @@ pub struct App {
     pub search_seen: Mutex<HashMap<String, std::time::Instant>>,
     /// The background Organize run, if any.
     pub organize: crate::organize::Tracker,
+    /// The meeting being transcribed, if any: only ever in memory.
+    pub listen: crate::listen::Desk,
 }
 
 /// The scratchpad: one file, outside any bed (the leading _ keeps it from being read as a seed).
@@ -69,6 +71,7 @@ impl App {
             handle: OnceLock::new(),
             search_seen: Default::default(),
             organize: Default::default(),
+            listen: Default::default(),
         };
         app.reindex()?;
         Ok(app)
@@ -204,6 +207,10 @@ impl App {
         let before = self.load(&incoming.id).map(|s| s.title).unwrap_or_default();
         let saved = self.save_fields(incoming)?;
         self.follow_rename(&saved.id, &before, &saved.title);
+        // When you write teaches the Gardener your rhythm.
+        if let Err(e) = lock(&self.index).record_writing(&saved.id) {
+            eprintln!("bloom: couldn't note the time: {e}");
+        }
         // People you mention join Farmers.
         if let Err(e) = self.learn_people(std::slice::from_ref(&saved)) {
             eprintln!("bloom: couldn't update farmers: {e}");
@@ -231,6 +238,7 @@ impl App {
             seed.soil.event = incoming.soil.event.clone();
             seed.priority = incoming.priority.clone().filter(|p| p == "high" || p == "low");
             seed.remind = incoming.remind.clone().filter(|r| !r.is_empty());
+            seed.remind_every = if seed.remind.is_some() { incoming.remind_every.clone().filter(|e| crate::reminders::valid_repeat(e)) } else { None };
             seed.practice = incoming.practice;
             seed.kept = incoming.kept;
             seed.color = incoming.color.clone().filter(|c| !c.is_empty());
@@ -271,6 +279,41 @@ impl App {
         Ok(seed)
     }
 
+    /// A seed nobody wrote in (no title, no words): gone, not composted.
+    /// Returns whether it was discarded.
+    pub fn discard_if_empty(&self, id: &str) -> Result<bool> {
+        let Ok(s) = self.load(id) else { return Ok(false) };
+        if !s.title.trim().is_empty() || !s.body.trim().is_empty() || s.kept || s.pinned || s.practice {
+            return Ok(false);
+        }
+        crate::gardener::discard_empty(self, id);
+        Ok(true)
+    }
+
+    /// Every seed left empty, e.g. when Bloom quit with a new one open.
+    pub fn discard_all_empty(&self) -> Result<usize> {
+        let ids: Vec<String> = lock(&self.index).seeds()?.into_iter().filter(|s| !s.composted && s.title.trim().is_empty() && s.body.trim().is_empty()).map(|s| s.id).collect();
+        let mut n = 0;
+        for id in ids {
+            if self.discard_if_empty(&id)? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// A draft is saved on disk but not finished: the Gardener leaves it
+    /// alone (no tending, no sorting) until you save it.
+    pub fn set_draft(&self, id: &str, draft: bool) -> Result<Seed> {
+        self.update(id, |s| {
+            s.markers.retain(|m| m != DRAFT);
+            if draft {
+                s.markers.push(DRAFT.into());
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_composted(&self, id: &str, composted: bool) -> Result<()> {
         self.update(id, |s| {
             s.composted = composted;
@@ -286,6 +329,66 @@ impl App {
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// Says no to one of Tend Now's suggested to-dos.
+    pub fn dismiss_suggested_sprout(&self, id: &str, index: usize) -> Result<Seed> {
+        let mut no = None;
+        let saved = self.update(id, |s| {
+            if index < s.suggested_sprouts.len() {
+                no = Some(s.suggested_sprouts.remove(index).text);
+            }
+            Ok(())
+        })?;
+        // Remembered, so tending the note again doesn't bring it back.
+        if let Some(t) = no {
+            lock(&self.index).dismiss(&format!("todo:{id}:{t}"))?;
+        }
+        Ok(saved)
+    }
+
+    /// The suggested to-dos worth showing: real, and not ones you said no to.
+    pub fn good_todos(&self, seed: &Seed, all: &[crate::model::SuggestedSprout]) -> Result<Vec<crate::model::SuggestedSprout>> {
+        let prefix = format!("todo:{}:", seed.id);
+        let no: Vec<String> = lock(&self.index).dismissed()?.iter().filter_map(|k| k.strip_prefix(&prefix).map(str::to_string)).collect();
+        Ok(all.iter().filter(|t| crate::quality::worthwhile_todo(&t.text, seed) && !no.iter().any(|n| crate::quality::same_todo(n, &t.text))).cloned().collect())
+    }
+
+    /// Once: clears suggested to-dos and duplicate tags that don't pass [`crate::quality`]. Only the
+    /// Gardener's own field changes; each file is copied to a backup first.
+    pub fn recheck_suggestions(&self) -> Result<usize> {
+        const DONE: &str = "rechecked-suggestions";
+        if lock(&self.index).prompt_day(DONE).is_some() {
+            return Ok(0);
+        }
+        let root = lock(&self.garden).root.clone();
+        let backup = crate::almanac::data_dir().join("backups").join(format!("before-recheck-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let mut changed = 0;
+        for s in self.live_seeds() {
+            let good = self.good_todos(&s, &s.suggested_sprouts)?;
+            // "Possible duplicate" goes too, unless the notes really match.
+            let tagged = s.markers.iter().any(|m| m == health::DUPLICATE_MARKER);
+            let dup = tagged && {
+                let near = lock(&self.index).similar(&s.id, 5, 0.95)?;
+                near.iter().any(|v| self.load(&v.id).is_ok_and(|o| crate::quality::is_duplicate(&s, &o)))
+            };
+            if good.len() == s.suggested_sprouts.len() && tagged == dup {
+                continue;
+            }
+            let to = backup.join(&s.path);
+            if let Some(dir) = to.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::copy(root.join(&s.path), &to)?;
+            self.update(&s.id, |x| { x.suggested_sprouts = good.clone();
+                if !dup {
+                    x.markers.retain(|m| m != health::DUPLICATE_MARKER);
+                }
+                Ok(()) })?;
+            changed += 1;
+        }
+        lock(&self.index).set_prompt_day(DONE, &chrono::Local::now().format("%Y-%m-%d").to_string())?;
+        Ok(changed)
     }
 
     pub fn accept_suggested_sprout(&self, id: &str, index: usize) -> Result<Seed> {
@@ -346,9 +449,14 @@ impl App {
                 tree.seedbed.push(summary);
             }
         }
-        tree.plots.sort_by_key(|p| plot_order(&p.slug));
+        // Most relevant first: the strategy's fields in its order (Shipping
+        // before Next Up before Parked), then fields of your own; in each,
+        // the bed you worked in most recently first.
+        let buckets = self.almanac().strategy.guide().buckets;
+        tree.plots.sort_by_key(|p| (buckets.iter().position(|b| b.slug == p.slug).unwrap_or(usize::MAX), plot_order(&p.slug)));
         for p in &mut tree.plots {
-            p.beds.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            let latest = |b: &Bed| b.seeds.iter().map(|s| s.updated.clone()).max().unwrap_or_default();
+            p.beds.sort_by(|a, b| latest(b).cmp(&latest(a)).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
         }
         Ok(tree)
     }
@@ -417,20 +525,25 @@ impl App {
         let files: HashMap<String, Seed> = garden.all().0.into_iter().map(|s| (s.id.clone(), s)).collect();
         let said = crate::connections::Connections::load(&garden.root);
         let related = health::mutual(related, |id| files.get(id).is_some_and(|o| !o.mulched && !o.composted && !(o.kept && o.bed.is_none())));
-        for s in seeds.iter().filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && !s.body.trim().is_empty()) {
+        // 1:1s are conversations: they stay off the farm.
+        for s in seeds.iter().filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT) && !s.body.trim().is_empty()) {
             let full = files.get(&s.id).unwrap_or(s);
             // Cuttings with no bed live on their own board, not on the farm.
             if full.kept && full.bed.is_none() {
                 continue;
             }
             let alive = |id: &str| files.get(id).is_some_and(|o| !o.mulched && !o.composted);
+            // A 1:1 or meeting touches many projects; only vines you made connect it.
+            let conversation = |x: &Seed| crate::prep::looks_like_one_on_one(x) || x.soil.event.is_some() || x.markers.iter().any(|m| m == "meeting" || m == "one-on-one");
+            let talk = conversation(full);
             let mut links: Vec<health::Link> = related
                 .get(&s.id)
                 .map(|r| {
                     r.iter()
                         .filter(|(id, _)| alive(id))
+                        .filter(|(id, _)| !talk && !files.get(id.as_str()).is_some_and(conversation))
                         .filter(|(id, _)| !said.get(&s.id, id).is_some_and(|c| c.hidden))
-                        .filter_map(|(id, score)| titles.get(id.as_str()).map(|t| health::Link { id: id.clone(), title: t.to_string(), score: *score, kind: None, why: None, manual: false }))
+                        .filter_map(|(id, score)| titles.get(id.as_str()).map(|t| health::Link { id: id.clone(), title: t.to_string(), score: *score, kind: None, why: None, manual: false, because: None }))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -443,7 +556,7 @@ impl App {
                     l.manual = c.manual;
                 } else if c.manual && alive(other) {
                     if let Some(t) = titles.get(other.as_str()) {
-                        links.push(health::Link { id: other.clone(), title: t.to_string(), score: 1.0, kind: Some(c.kind.clone()).filter(|k| !k.is_empty()), why: Some(c.why.clone()).filter(|w| !w.is_empty()), manual: true });
+                        links.push(health::Link { id: other.clone(), title: t.to_string(), score: 1.0, kind: Some(c.kind.clone()).filter(|k| !k.is_empty()), why: Some(c.why.clone()).filter(|w| !w.is_empty()), manual: true, because: None });
                     }
                 }
             }
@@ -454,8 +567,14 @@ impl App {
                         l.manual = true;
                         l.kind.get_or_insert_with(|| "links to".into());
                     } else if alive(&o.id) && !said.get(&s.id, &o.id).is_some_and(|c| c.hidden) {
-                        links.push(health::Link { id: o.id.clone(), title: o.title.clone(), score: 1.0, kind: Some("links to".into()), why: None, manual: true });
+                        links.push(health::Link { id: o.id.clone(), title: o.title.clone(), score: 1.0, kind: Some("links to".into()), why: None, manual: true, because: None });
                     }
+                }
+            }
+            // Say what a tie the Gardener found is about.
+            for l in links.iter_mut().filter(|l| !l.manual) {
+                if let Some(o) = files.get(&l.id) {
+                    l.because = Some(in_common(full, o));
                 }
             }
             let mut plant = health::assess(s, visits.get(&s.id).map(String::as_str), now)
@@ -473,7 +592,7 @@ impl App {
             }
             if !snoozed.contains(&s.id) && !matches!(plant.condition, health::Condition::Thriving | health::Condition::Dormant) {
                 let other = if s.markers.iter().any(|m| m == health::DUPLICATE_MARKER) {
-                    full.vines.first().cloned()
+                    lock(&self.index).similar(&s.id, 1, 0.0).ok().and_then(|v| v.into_iter().next()).map(|v| v.id)
                 } else {
                     None
                 };
@@ -495,6 +614,35 @@ impl App {
         };
         nudges.sort_by_key(|n| rank(&n.condition));
         Ok((plants, nudges, mulch))
+    }
+
+    /// A reminder dealt with: a repeating one moves to its next time, any other is cleared.
+    pub fn reminder_done(&self, id: &str) -> Result<Seed> {
+        self.update(id, |s| {
+            let now = crate::reminders::now_key();
+            s.remind = match (&s.remind, s.remind_every.as_deref()) {
+                (Some(r), Some(every)) => crate::reminders::next(r, every, &now),
+                _ => None,
+            };
+            if s.remind.is_none() {
+                s.remind_every = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// Bring a reminder back in `minutes` (keeps its repeat for after).
+    pub fn reminder_later(&self, id: &str, minutes: i64) -> Result<Seed> {
+        self.update(id, |s| {
+            s.remind = Some(crate::reminders::later(minutes));
+            Ok(())
+        })
+    }
+
+    /// Reminders that are due now and haven't been dealt with.
+    pub fn due_reminders(&self) -> Vec<Seed> {
+        let now = crate::reminders::now_key();
+        self.live_seeds().into_iter().filter(|s| s.remind.as_ref().is_some_and(|r| crate::reminders::is_due(r, &now))).collect()
     }
 
     pub fn snooze(&self, id: &str, days: i64) -> Result<()> {
@@ -579,12 +727,8 @@ impl App {
         lock(&self.index).record_activity(id, crate::index::ACTIVE_SECS, secs.clamp(0.0, 120.0))
     }
 
-    pub fn sprouts(&self, include_done: bool) -> Result<Vec<Sprout>> {
-        lock(&self.index).sprouts(include_done)
-    }
-
-    pub fn vines(&self, id: &str) -> Result<Vec<Vine>> {
-        lock(&self.index).similar(id, 6, 0.55)
+    pub fn sprouts(&self, include_done: bool, done_since: Option<&str>) -> Result<Vec<Sprout>> {
+        lock(&self.index).sprouts(include_done, done_since)
     }
 
     // ------------------------------------------------------------ insights
@@ -607,6 +751,8 @@ impl App {
     /// A summary's identity: changes whenever a seed in it is added, removed or edited.
     pub fn summary_hash(seeds: &[Seed]) -> String {
         let mut parts: Vec<String> = seeds.iter().map(|s| format!("{}@{}", s.id, s.updated)).collect();
+        // What a summary says changed (value and people, not a list of notes).
+        parts.push("v2".into());
         parts.sort();
         text::content_hash(&parts.join(","))
     }
@@ -633,6 +779,7 @@ impl App {
             key: key.to_string(),
             title: self.bed_title(key),
             stale: saved.as_ref().map_or(true, |(_, _, h)| *h != hash),
+            views: lock(&self.index).views(key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             text: saved.as_ref().map(|(t, _, _)| t.clone()).unwrap_or_default(),
             generated: saved.map(|(_, g, _)| g),
             seeds: seeds.len(),
@@ -766,11 +913,11 @@ impl App {
 
     // ------------------------------------------------------------ farmers (people)
 
-    fn roster(&self) -> crate::farmers::Roster {
+    pub fn roster(&self) -> crate::farmers::Roster {
         crate::farmers::Roster::load(&lock(&self.garden).root)
     }
 
-    fn save_roster(&self, r: &crate::farmers::Roster) -> Result<()> {
+    pub(crate) fn save_roster(&self, r: &crate::farmers::Roster) -> Result<()> {
         r.save(&lock(&self.garden).root)
     }
 
@@ -940,7 +1087,9 @@ impl App {
         themes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         themes.truncate(8);
         let todos = theirs.iter().flat_map(|s| self.todos_for(&r, s, id)).collect();
-        Ok(FarmerPage { summary, seeds: theirs.into_iter().map(summarize).collect(), todos, themes })
+        let manager = summary.farmer.manager.as_deref().and_then(|m| r.resolve(m, None)).map(|i| (r.farmers[i].id.clone(), r.farmers[i].name.clone())).filter(|(i, _)| i != id);
+        let reports = r.farmers.iter().filter(|f| f.id != id && f.manager.as_deref().and_then(|m| r.resolve(m, None)).is_some_and(|i| r.farmers[i].id == id)).map(|f| (f.id.clone(), f.name.clone())).collect();
+        Ok(FarmerPage { summary, seeds: theirs.into_iter().map(summarize).collect(), todos, themes, manager, reports })
     }
 
     pub fn save_farmer(&self, f: crate::farmers::Farmer) -> Result<()> {
@@ -1200,7 +1349,7 @@ impl App {
                             push("next", format!("“{title}” is shipping with no next action"), "Everything in Shipping needs one concrete next step. Add one, or park it.".into(), 2.6);
                         }
                         if !says_value {
-                            push("value", format!("What value does “{title}” deliver?"), "Nothing here says who benefits or how. Write the value, or park it: GFD only ships what's worth it.".into(), 2.2);
+                            push("value", format!("What value does “{title}” deliver?"), "Nothing here says who benefits or how. Write the value, or park it: GMD only ships what's worth it.".into(), 2.2);
                         }
                     }
                     _ if quiet >= 30 && open == 0 => push(
@@ -1306,7 +1455,7 @@ impl App {
                 format!("wip:shipping:{shipping}"),
                 first,
                 format!("{shipping} things are shipping at once"),
-                "GFD keeps Shipping to about three. Finish something, or move the least valuable to Next Up.".into(),
+                "GMD keeps Shipping to about three. Finish something, or move the least valuable to Next Up.".into(),
                 3.0,
                 "against-strategy",
             ));
@@ -1392,7 +1541,8 @@ impl App {
         }
         due.sort_by(|a, b| a.due.cmp(&b.due));
 
-        let reminders: Vec<SeedSummary> = files.values().filter(|s| !s.composted && s.remind.as_ref().is_some_and(|r| *r <= today_s)).map(summarize).collect();
+        let now = crate::reminders::now_key();
+        let reminders: Vec<SeedSummary> = files.values().filter(|s| !s.composted && s.remind.as_ref().is_some_and(|r| crate::reminders::is_due(r, &now))).map(summarize).collect();
 
         // Focus: what your own habits and the garden say matters today.
         let yesterday_active: HashSet<String> = lock(&self.index).active_on(&day(-1))?.into_iter().collect();
@@ -1526,9 +1676,8 @@ impl App {
     // ------------------------------------------------------------ scratchpad
 
     /// Two notes, what they share, and what you've said about their connection.
-    pub fn connection_info(&self, a: &str, b: &str) -> Result<ConnectionInfo> {
-        let (sa, sb) = (self.load(a)?, self.load(b)?);
-        let score = lock(&self.index).related(health::RELATED_SCORE)?.get(a).and_then(|r| r.iter().find(|(id, _)| id == b).map(|(_, s)| *s));
+    /// What two notes have in common: the bed, people, themes, tickets, a meeting.
+    pub(crate) fn shared(&self, sa: &Seed, sb: &Seed) -> Vec<String> {
         let mut shared = vec![];
         if sa.bed.is_some() && sa.plot == sb.plot && sa.bed == sb.bed {
             shared.push(format!("Same bed: {}", self.bed_title(&format!("{}/{}", sa.plot.as_deref().unwrap_or(""), sa.bed.as_deref().unwrap_or("")))));
@@ -1557,6 +1706,72 @@ impl App {
         if sa.soil.event.is_some() && sa.soil.event.as_ref().map(|e| &e.recurring_id) == sb.soil.event.as_ref().map(|e| &e.recurring_id) && sa.soil.event.as_ref().is_some_and(|e| e.recurring_id.is_some()) {
             shared.push("Same recurring meeting".into());
         }
+        shared
+    }
+
+    /// A note's vines: the connections you made (or a [[link]] in either
+    /// note), which you can name, explain or cut; and, apart from them, notes
+    /// the Gardener thinks *might* be related, each with what they share,
+    /// for you to make a vine or dismiss. Inferred ones are never written into
+    /// the note, so a person who touches every project doesn't tie every note
+    /// to every other. Conversations (1:1s, meetings) get fewer, closer
+    /// suggestions, and none from other people's 1:1s.
+    pub fn vines(&self, id: &str) -> Result<Vec<crate::model::VineLink>> {
+        use crate::model::VineLink;
+        let seed = self.load(id)?;
+        let seeds = self.live_seeds();
+        let by_id: HashMap<&str, &Seed> = seeds.iter().map(|s| (s.id.as_str(), s)).collect();
+        let said = crate::connections::Connections::load(&lock(&self.garden).root);
+        let mut out: Vec<VineLink> = vec![];
+        let link = |o: &Seed, source: &str, kind: String, why: Vec<String>| VineLink { id: o.id.clone(), title: o.title.clone(), bed: o.bed.clone(), hard: source != "gardener", source: source.into(), kind, why, effects: String::new() };
+        for c in said.connection.iter().filter(|c| c.real() && (c.a == id || c.b == id)) {
+            let other = if c.a == id { &c.b } else { &c.a };
+            if let Some(o) = by_id.get(other.as_str()) {
+                let kind = if c.kind.is_empty() { String::new() } else if c.a == id { c.kind.clone() } else { format!("{} (from it)", c.kind) };
+                let mut v = link(o, "you", kind, if c.why.is_empty() { vec![] } else { vec![c.why.clone()] });
+                v.effects = c.effects.clone();
+                out.push(v);
+            }
+        }
+        let bl = crate::links::backlinks(&seed, &seeds);
+        let hidden = |o: &str| said.get(id, o).is_some_and(|c| c.hidden);
+        for oid in bl.outgoing.iter().filter_map(|l| l.id.clone()).chain(bl.linked.iter().map(|m| m.id.clone())) {
+            if out.iter().any(|v| v.id == oid) || oid == id {
+                continue;
+            }
+            if let Some(o) = by_id.get(oid.as_str()) {
+                let out_link = bl.outgoing.iter().any(|l| l.id.as_deref() == Some(oid.as_str()));
+                out.push(link(o, "link", String::new(), vec![if out_link { "Linked in this note".into() } else { "Links here".into() }]));
+            }
+        }
+        let conversation = |s: &Seed| crate::prep::looks_like_one_on_one(s) || s.soil.event.is_some() || s.markers.iter().any(|m| m == "meeting" || m == "one-on-one");
+        let conv = conversation(&seed);
+        let (n, min) = if conv { (3, 0.72) } else { (5, 0.6) };
+        let mine: Vec<String> = seed.soil.people.iter().map(|p| p.name.to_lowercase()).collect();
+        let near = lock(&self.index).similar(id, 20, min)?;
+        for v in near {
+            if out.iter().filter(|x| !x.hard).count() >= n {
+                break;
+            }
+            if out.iter().any(|x| x.id == v.id) || hidden(&v.id) {
+                continue;
+            }
+            let Some(o) = by_id.get(v.id.as_str()) else { continue };
+            // A 1:1 with someone else isn't related just because the same projects come up.
+            if crate::prep::looks_like_one_on_one(o) && !o.soil.people.iter().any(|p| mine.contains(&p.name.to_lowercase())) {
+                continue;
+            }
+            let mut why = self.shared(&seed, o);
+            why.push(format!("They read {}% alike", (v.score * 100.0).round()));
+            out.push(link(o, "gardener", String::new(), why));
+        }
+        Ok(out)
+    }
+
+    pub fn connection_info(&self, a: &str, b: &str) -> Result<ConnectionInfo> {
+        let (sa, sb) = (self.load(a)?, self.load(b)?);
+        let score = lock(&self.index).related(health::RELATED_SCORE)?.get(a).and_then(|r| r.iter().find(|(id, _)| id == b).map(|(_, s)| *s));
+        let mut shared = self.shared(&sa, &sb);
         if let Some(s) = score {
             shared.push(format!("They read {}% alike", (s * 100.0).round()));
         }
@@ -1565,19 +1780,101 @@ impl App {
     }
 
     pub fn save_connection(&self, c: crate::connections::Connection) -> Result<()> {
-        if c.a == c.b {
-            crate::bail!("A note can't connect to itself.");
+        self.save_connections(vec![c])
+    }
+
+    /// Several at once (the Vines page edits in bulk): all of them, or none if one is wrong.
+    pub fn save_connections(&self, changes: Vec<crate::connections::Connection>) -> Result<()> {
+        let ids: std::collections::HashSet<String> = self.live_seeds().into_iter().map(|s| s.id).collect();
+        for c in &changes {
+            if c.a == c.b {
+                crate::bail!("A note can't connect to itself.");
+            }
+            if !ids.contains(&c.a) || !ids.contains(&c.b) {
+                crate::bail!("One of those notes isn't in the garden any more.");
+            }
         }
-        self.load(&c.a)?;
-        self.load(&c.b)?;
         let root = lock(&self.garden).root.clone();
         let mut all = crate::connections::Connections::load(&root);
-        all.put(c);
-        let ids: std::collections::HashSet<String> = self.live_seeds().into_iter().map(|s| s.id).collect();
+        for c in changes {
+            all.put(c);
+        }
         all.prune(|id| ids.contains(id));
         all.save(&root)?;
         self.emit("garden-changed");
         Ok(())
+    }
+
+    /// Imports an Obsidian vault (a folder, or a git repository to clone) into
+    /// the seedbed. Notes already imported (same title) are skipped.
+    pub fn import_obsidian(&self, source: &str) -> Result<crate::obsidian::ImportReport> {
+        use crate::obsidian;
+        let source = source.trim();
+        let _clone;
+        let root: std::path::PathBuf = if obsidian::is_git_url(source) {
+            _clone = obsidian::clone(source)?;
+            _clone.path().join("vault")
+        } else {
+            let p = std::path::PathBuf::from(shellexpand_home(source));
+            if !p.is_dir() {
+                crate::bail!("There's no folder at {source}.");
+            }
+            if p.canonicalize().ok() == Some(self.almanac().garden_root().canonicalize().unwrap_or_default()) {
+                crate::bail!("That's your garden itself.");
+            }
+            p
+        };
+        let (paths, files) = obsidian::walk(&root)?;
+        let have: std::collections::HashSet<String> = lock(&self.index).seeds()?.iter().filter(|s| !s.composted).map(|s| s.title.trim().to_lowercase()).collect();
+        let mut report = obsidian::ImportReport { source: source.to_string(), ..Default::default() };
+        let mut copied: HashMap<String, String> = HashMap::new();
+        let mut folders = std::collections::BTreeSet::new();
+        for path in paths {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let mut note = obsidian::convert(&stem, &text);
+            if note.body.trim().is_empty() || have.contains(&note.title.trim().to_lowercase()) {
+                report.skipped += 1;
+                continue;
+            }
+            for name in &note.embeds {
+                let rel = match copied.get(name) {
+                    Some(r) => Some(r.clone()),
+                    None => match files.get(name).and_then(|f| std::fs::read(f).ok()) {
+                        Some(bytes) => {
+                            let r = self.save_attachment(name, &bytes)?;
+                            report.attachments += 1;
+                            copied.insert(name.clone(), r.clone());
+                            Some(r)
+                        }
+                        None => None,
+                    },
+                };
+                note.body = note.body.replace(&format!("{{{{embed:{name}}}}}"), rel.as_deref().unwrap_or(name));
+            }
+            if let Some(folder) = path.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).filter(|f| !f.is_empty()) {
+                folders.insert(folder);
+            }
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).to_rfc3339());
+            let created = note.created.clone().or_else(|| modified.clone()).unwrap_or_else(now);
+            let mut seed = Seed {
+                id: ulid::Ulid::generate().to_string(),
+                title: note.title.clone(),
+                title_from: Some(TITLE_YOURS.into()),
+                created: created.clone(),
+                updated: modified.unwrap_or(created),
+                markers: note.markers.clone(),
+                body: note.body.clone(),
+                ..Default::default()
+            };
+            seed.soil.jira = text::jira_keys(&seed.body);
+            seed.soil.people = text::people(&seed.body);
+            let garden = lock(&self.garden);
+            self.store(&garden, &mut seed)?;
+            report.imported += 1;
+        }
+        report.folders = folders.into_iter().take(20).collect();
+        Ok(report)
     }
 
     /// Saves a pasted or dropped file under `attachments/` in the garden and
@@ -1767,6 +2064,12 @@ impl App {
         seed.vines = created.iter().map(|c| c.id.clone()).collect();
         seed.updated = now();
         self.store(&garden, &mut seed)?;
+        // Each part is a real vine back to where it came from.
+        let mut said = crate::connections::Connections::load(&garden.root);
+        for c in &created {
+            said.put(crate::connections::Connection { a: c.id.clone(), b: seed.id.clone(), kind: "part of".into(), manual: true, ..Default::default() });
+        }
+        said.save(&garden.root)?;
         Ok(created)
     }
 
@@ -1809,6 +2112,18 @@ impl App {
         drop(st);
         let people: Vec<Person> = events.iter().flat_map(|e| e.attendees.clone()).collect();
         lock(&self.index).remember_people(&people)?;
+        Ok(events)
+    }
+
+    /// Meetings from `back` days ago to `ahead` days from now, for linking a note to one.
+    pub async fn meetings_around(&self, back: i64, ahead: i64) -> Result<Vec<CalendarEvent>> {
+        if !google::connected() {
+            return Ok(vec![]);
+        }
+        let a = self.almanac();
+        let today = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).single().unwrap_or_else(chrono::Local::now);
+        let mut st = self.google.lock().await;
+        let events = google::events_between(&self.http, &a.google_client_id, &a.google_base_url, &mut st, today - chrono::Duration::days(back), today + chrono::Duration::days(ahead + 1)).await?;
         Ok(events)
     }
 
@@ -1858,6 +2173,35 @@ impl App {
         Ok(found)
     }
 
+    pub fn recap_data(&self) -> Result<crate::recap::RecapData> {
+        let (all, _) = lock(&self.garden).all();
+        let seeds = all.iter().map(|s| crate::recap::seed(s, s.plot.as_deref() == Some(HARVEST_PLOT))).collect();
+        let ix = lock(&self.index);
+        let (blooms, open_sprouts) = ix.bloom_days()?;
+        let a = self.almanac();
+        let gardener = match a.cloud_models() {
+            Some(m) => format!("{} ({})", match a.provider.as_str() { "anthropic" => "Claude", "openai" => "ChatGPT", _ => "an online model" }, m.model),
+            None => format!("Ollama on this Mac ({})", a.chat_model),
+        };
+        let r = self.root_status();
+        let conn = |name: &str, connected: bool, hint: &str| crate::recap::Connection { name: name.into(), connected, hint: hint.into() };
+        Ok(crate::recap::RecapData {
+            seeds,
+            blooms,
+            open_sprouts,
+            activity: ix.all_activity()?,
+            work: ix.work_log()?,
+            summaries: ix.summary_days()?,
+            connections: vec![
+                conn("Google Calendar", r.google, "Ties notes to the meeting they were written in"),
+                conn("Jira", r.jira, "Shows issue status beside the keys in your notes"),
+                conn("Confluence", r.confluence, "Previews the pages your notes point to"),
+                conn("GitHub backup", !a.github_remote.trim().is_empty() && r.github_token, "Keeps a copy of your garden in a private repository"),
+            ],
+            gardener,
+        })
+    }
+
     pub fn root_status(&self) -> RootStatus {
         RootStatus {
             google: google::connected(),
@@ -1874,7 +2218,71 @@ impl App {
     /// A home for a seed from its soil alone, among the beds that exist: the
     /// bed earlier notes from the same recurring meeting went to, or a bed
     /// the seed names with a #chip. Never makes a new bed.
+    /// The one bed every 1:1 goes in.
+    pub fn one_on_one_bed(garden: &Garden) -> (String, String, BedMeta) {
+        let meta = garden.bed_meta(crate::garden::ONE_ON_ONE_PLOT, crate::garden::ONE_ON_ONE_BED).unwrap_or(BedMeta {
+            title: "1:1s".into(),
+            kind: BedKind::OneOnOne,
+            description: Some("Every 1:1 conversation, kept apart from your projects.".into()),
+            person: None,
+            recurring_id: None,
+        });
+        (crate::garden::ONE_ON_ONE_PLOT.into(), crate::garden::ONE_ON_ONE_BED.into(), meta)
+    }
+
+    /// A 1:1, by its meeting or by how it reads.
+    pub fn is_one_on_one(seed: &Seed) -> bool {
+        seed.soil.event.as_ref().is_some_and(|e| e.is_one_on_one) || crate::prep::looks_like_one_on_one(seed)
+    }
+
+    /// Once: moves 1:1s filed among your projects (or in a bed of their own)
+    /// into the 1:1s bed. Each moved file is copied to a backup first.
+    /// Returns how many moved.
+    pub fn gather_one_on_ones(&self) -> Result<usize> {
+        const DONE: &str = "gathered-one-on-ones";
+        if lock(&self.index).prompt_day(DONE).is_some() {
+            return Ok(0);
+        }
+        let (root, seeds, beds) = {
+            let garden = lock(&self.garden);
+            (garden.root.clone(), garden.all().0, self.beds_with_meta(&garden)?)
+        };
+        let per_person: std::collections::HashSet<(String, String)> =
+            beds.iter().filter(|(p, _, m)| m.kind == BedKind::OneOnOne && p != crate::garden::ONE_ON_ONE_PLOT).map(|(p, b, _)| (p.clone(), b.clone())).collect();
+        let moving: Vec<&Seed> = seeds
+            .iter()
+            .filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT))
+            .filter(|s| Self::is_one_on_one(s) || matches!((&s.plot, &s.bed), (Some(p), Some(b)) if per_person.contains(&(p.clone(), b.clone()))))
+            .collect();
+        if !moving.is_empty() {
+            let backup = crate::almanac::data_dir().join("backups").join(format!("before-1on1s-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+            for s in &moving {
+                let from = root.join(&s.path);
+                let to = backup.join(&s.path);
+                if let Some(dir) = to.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::copy(&from, &to)?;
+            }
+            {
+                let garden = lock(&self.garden);
+                let (p, b, meta) = Self::one_on_one_bed(&garden);
+                if garden.bed_meta(&p, &b).is_none() {
+                    garden.write_bed_meta(&p, &b, &meta)?;
+                }
+            }
+            for s in &moving {
+                self.move_seed(&s.id, Some(crate::garden::ONE_ON_ONE_PLOT.into()), Some(crate::garden::ONE_ON_ONE_BED.into()))?;
+            }
+        }
+        lock(&self.index).set_prompt_day(DONE, &chrono::Local::now().format("%Y-%m-%d").to_string())?;
+        Ok(moving.len())
+    }
+
     pub fn place_by_soil(&self, garden: &Garden, seed: &Seed) -> Option<(String, String, BedMeta)> {
+        if Self::is_one_on_one(seed) {
+            return Some(Self::one_on_one_bed(garden));
+        }
         let beds = self.beds_with_meta(garden).ok()?;
         if let Some(rid) = seed.soil.event.as_ref().and_then(|e| e.recurring_id.as_ref()) {
             if let Some(found) = beds.iter().find(|(_, _, m)| m.recurring_id.as_deref() == Some(rid)) {
@@ -1924,7 +2332,15 @@ pub fn on_farm(s: &Seed, bed_kind: Option<&BedKind>) -> bool {
     }
     let marked = |m: &str| s.markers.iter().any(|x| x == m || x.starts_with(&format!("{m}-")));
     let daily = s.title.len() == 10 && chrono::NaiveDate::parse_from_str(&s.title, "%Y-%m-%d").is_ok();
-    !(marked("report") || marked("meeting") || marked("one-on-one") || daily || s.soil.event.is_some() || (s.kept && s.bed.is_none()) || matches!(bed_kind, Some(BedKind::OneOnOne | BedKind::Meeting)))
+    !(marked("report") || marked("meeting") || marked("one-on-one") || daily || s.soil.event.is_some() || (s.kept && s.bed.is_none()) || (marked(crate::obsidian::MARKER) && s.bed.is_none()) || matches!(bed_kind, Some(BedKind::OneOnOne | BedKind::Meeting)))
+}
+
+/// `~/Notes` → the home folder's Notes.
+fn shellexpand_home(p: &str) -> String {
+    match (p.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+        _ => p.to_string(),
+    }
 }
 
 pub fn summarize(s: &Seed) -> SeedSummary {
@@ -2022,14 +2438,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn meeting_notes_follow_their_series_but_never_make_beds() {
+    async fn one_on_ones_share_a_bed_and_meetings_follow_their_series() {
         let (_d, app) = test_app();
         let first = app.create(false, Some(one_on_one()), None).await.unwrap();
-        assert_eq!(first.bed, None, "no “1:1s” bed is made for you");
+        assert_eq!((first.plot.as_deref(), first.bed.as_deref()), (Some(crate::garden::ONE_ON_ONE_PLOT), Some(crate::garden::ONE_ON_ONE_BED)), "every 1:1 goes in the one 1:1s bed");
         assert!(app.people("sar").await.unwrap().iter().any(|p| p.name == "Sarah Chen"));
-        app.move_seed(&first.id, Some("topics".into()), Some("team".into())).unwrap();
-        let next = app.create(false, Some(one_on_one()), None).await.unwrap();
-        assert_eq!((next.plot.as_deref(), next.bed.as_deref()), (Some("topics"), Some("team")), "the next one follows the series");
+        // A team meeting isn't a 1:1: it follows wherever its series lives, and never makes a bed.
+        let staff = CalendarEvent { title: "Platform staff".into(), is_one_on_one: false, recurring_id: Some("r2".into()), ..one_on_one() };
+        let a = app.create(false, Some(staff.clone()), None).await.unwrap();
+        assert_eq!(a.bed, None, "no bed is made for you");
+        app.move_seed(&a.id, Some("topics".into()), Some("team".into())).unwrap();
+        let b = app.create(false, Some(staff), None).await.unwrap();
+        assert_eq!((b.plot.as_deref(), b.bed.as_deref()), (Some("topics"), Some("team")), "the next one follows the series");
+        // Organizing and the farm leave the 1:1s bed alone.
+        assert!(!app.plants().unwrap().0.iter().any(|p| p.id == first.id));
     }
 
     #[tokio::test]
@@ -2084,6 +2506,31 @@ mod tests {
         assert!(!on_farm(&Seed { title: "2026-12-17".into(), ..Default::default() }, None), "daily notes");
         let important = Seed { priority: Some("high".into()), ..work.clone() };
         assert!(on_farm(&important, Some(&BedKind::Meeting)), "unless you marked it important");
+    }
+
+    #[test]
+    fn imports_an_obsidian_vault_once() {
+        let (_dir, app) = test_app();
+        let vault = tempfile::tempdir().unwrap();
+        let v = vault.path();
+        std::fs::create_dir_all(v.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(v.join("Projects/assets")).unwrap();
+        std::fs::write(v.join(".obsidian/workspace.md"), "ignore me").unwrap();
+        std::fs::write(v.join("Projects/Cost plan.md"), "---\ntags: [cost]\n---\nSee [[Budget]].\n\n![[chart.png]]").unwrap();
+        std::fs::write(v.join("Budget.md"), "Numbers #finance").unwrap();
+        std::fs::write(v.join("Empty.md"), "").unwrap();
+        std::fs::write(v.join("Projects/assets/chart.png"), b"png").unwrap();
+        let r = app.import_obsidian(&v.to_string_lossy()).unwrap();
+        assert_eq!((r.imported, r.skipped, r.attachments), (2, 1, 1));
+        let seeds = lock(&app.index).seeds().unwrap();
+        let plan = seeds.iter().find(|s| s.title == "Cost plan").unwrap();
+        assert!(plan.plot.is_none(), "lands in the seedbed");
+        assert!(plan.markers.contains(&"cost".to_string()) && plan.markers.contains(&"obsidian".to_string()));
+        let body = app.load(&plan.id).unwrap().body;
+        assert!(body.contains("[[Budget]]") && body.contains("](attachments/") && !body.contains("{{embed"), "{body}");
+        // Again: nothing new.
+        assert_eq!(app.import_obsidian(&v.to_string_lossy()).unwrap().imported, 0);
+        assert!(app.import_obsidian("/no/such/folder").is_err());
     }
 
     #[test]
@@ -2214,4 +2661,41 @@ mod tests {
         app.save_from_ui(ui).unwrap();
         assert_eq!(app.prune_bloomed(&s.id).unwrap().body, "- [ ] b\n");
     }
+}
+
+/// What two notes have in common, in a few words: the tickets, people and
+/// themes both mention, else that they're about much the same thing.
+pub fn in_common(a: &Seed, b: &Seed) -> String {
+    let mut out: Vec<String> = vec![];
+    let jira: Vec<&String> = a.soil.jira.iter().filter(|k| b.soil.jira.contains(k)).collect();
+    if !jira.is_empty() {
+        out.push(format!("both cite {}", jira.iter().take(2).map(|k| k.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    let pa: Vec<String> = text::people(&a.body).into_iter().map(|p| p.name).collect();
+    let people: Vec<String> = text::people(&b.body).into_iter().map(|p| p.name).filter(|n| pa.contains(n)).collect();
+    if !people.is_empty() {
+        let mut p = people;
+        p.dedup();
+        out.push(format!("both mention {}", p.iter().take(2).map(|n| n.split_whitespace().next().unwrap_or(n)).collect::<Vec<_>>().join(" & ")));
+    }
+    if out.len() < 2 {
+        let ta = text::themes(&a.body);
+        let themes: Vec<String> = text::themes(&b.body).into_iter().filter(|t| ta.contains(t)).collect();
+        if !themes.is_empty() {
+            out.push(format!("both about {}", themes.iter().take(2).map(|t| t.as_str()).collect::<Vec<_>>().join(" & ")));
+        }
+    }
+    if out.is_empty() {
+        "written about much the same thing".into()
+    } else {
+        out.truncate(2);
+        out.join("; ")
+    }
+}
+
+/// The marker on a seed that's still a draft.
+pub const DRAFT: &str = "draft";
+
+pub fn is_draft(s: &Seed) -> bool {
+    s.markers.iter().any(|m| m == DRAFT)
 }

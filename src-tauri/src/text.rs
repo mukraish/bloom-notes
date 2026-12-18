@@ -14,6 +14,8 @@ static JIRA_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(jira:([A-Z][
 static PERSON_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[@([^\]]+)\]\(person:([^)]*)\)").unwrap());
 static BED_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[#[^\]]*\]\(bed:([^)]+)\)").unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\((https?://[^)\s]+)\)").unwrap());
+/// Obsidian Tasks' done date: "✅ 2026-12-18".
+static DONE_STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*✅\s*(\d{4}-\d{2}-\d{2})").unwrap());
 static BARE_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://[^\s)>\]]+").unwrap());
 
 pub fn slugify(text: &str) -> String {
@@ -52,7 +54,9 @@ pub fn sprouts(seed_id: &str, seed_title: &str, bed: Option<&str>, body: &str) -
         .enumerate()
         .filter_map(|(i, line)| {
             let c = SPROUT.captures(line)?;
-            let raw = c.get(4)?.as_str();
+            let stamped = c.get(4)?.as_str();
+            let done_on = DONE_STAMP.captures(stamped).map(|d| d[1].to_string());
+            let raw = &*DONE_STAMP.replace_all(stamped, "");
             Some(Sprout {
                 seed_id: seed_id.to_string(),
                 seed_title: seed_title.to_string(),
@@ -61,6 +65,7 @@ pub fn sprouts(seed_id: &str, seed_title: &str, bed: Option<&str>, body: &str) -
                 text: plain_inline(raw),
                 done: c.get(2)?.as_str() != " ",
                 due: DATE_CHIP.captures(raw).map(|d| d[1].to_string()),
+                done_on,
             })
         })
         .collect()

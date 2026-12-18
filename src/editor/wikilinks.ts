@@ -36,7 +36,8 @@ export function openTitle(title: string) {
   window.dispatchEvent(new CustomEvent("bloom:open-title", { detail: title.trim() }));
 }
 
-function decorate(doc: ProseMirrorNode): DecorationSet {
+/** Where the caret is: a link shows its brackets only while you're editing it. */
+function decorate(doc: ProseMirrorNode, caret: { from: number; to: number } | null = null): DecorationSet {
   const decos: Decoration[] = [];
   doc.descendants((node, pos) => {
     if (!node.isText || !node.text || node.marks.some((m) => m.type.name === "code")) return;
@@ -44,19 +45,21 @@ function decorate(doc: ProseMirrorNode): DecorationSet {
       const from = pos + (m.index ?? 0);
       const target = m[1].trim();
       const missing = known.size > 0 && !known.has(target.toLowerCase());
+      const editing = caret !== null && caret.from <= from + m[0].length && caret.to >= from;
+      const bracket = editing ? "wikilink-bracket" : "wikilink-bracket wikilink-hidden";
       decos.push(
         Decoration.inline(from, from + m[0].length, {
           class: missing ? "wikilink wikilink-missing" : "wikilink",
           "data-target": target,
           title: missing ? `“${target}” doesn't exist yet: click to plant it` : `Open “${target}”`,
         }),
-        // Dim the brackets (and "Title|") so the link reads as its text.
-        Decoration.inline(from, from + 2, { class: "wikilink-bracket" }),
-        Decoration.inline(from + m[0].length - 2, from + m[0].length, { class: "wikilink-bracket" }),
+        // Hide the brackets (and "Title|") so the link reads as its text; they come back while you edit it.
+        Decoration.inline(from, from + 2, { class: bracket }),
+        Decoration.inline(from + m[0].length - 2, from + m[0].length, { class: bracket }),
       );
       if (m[3]) {
         const aliasAt = from + m[0].length - 2 - m[3].length;
-        decos.push(Decoration.inline(from + 2, aliasAt + 1, { class: "wikilink-bracket" }));
+        decos.push(Decoration.inline(from + 2, aliasAt + 1, { class: bracket }));
       }
     }
   });
@@ -73,7 +76,11 @@ export const WikiLinks = Extension.create({
         key: linkKey,
         state: {
           init: (_, { doc }) => decorate(doc),
-          apply: (tr, old) => (tr.docChanged || tr.getMeta(linkKey) ? decorate(tr.doc) : old),
+          apply: (tr, old, _prev, next) => {
+            if (!tr.docChanged && !tr.getMeta(linkKey) && !tr.selectionSet) return old;
+            const { from, to } = next.selection;
+            return decorate(tr.doc, { from, to });
+          },
         },
         props: {
           decorations: (state) => linkKey.getState(state),

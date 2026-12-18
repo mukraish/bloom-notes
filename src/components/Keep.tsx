@@ -5,10 +5,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, openExternal } from "../lib/api";
-import { markdownToHtml } from "../editor/markdown";
 import { renderChart } from "../editor/charts";
 import type { KeepBoard, KeepCard, KeepColor, KeepPatch, LinkPreview, PracticeAnswer, PracticeCard as Card } from "../lib/types";
 import { PracticeCard } from "./Practice";
+import { displayHtml } from "../lib/display";
+import { richClick } from "./Rich";
 
 export const KEEP_COLORS: KeepColor[] = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "brown", "gray"];
 
@@ -21,7 +22,7 @@ const shortDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateStrin
 const html = (md: string) =>
   md
     .split(/(```chart\n[\s\S]*?\n```)/)
-    .map((part) => (part.startsWith("```chart\n") ? renderChart(part.slice(9, -4)) : part.trim() ? markdownToHtml(part.replace(/</g, "&lt;")) : ""))
+    .map((part) => (part.startsWith("```chart\n") ? renderChart(part.slice(9, -4)) : part.trim() ? displayHtml(part) : ""))
     .join("");
 
 const TODO = /^(\s*)[-*+] \[( |x|X)\] (.*)$/;
@@ -51,11 +52,11 @@ function CardBody({ card, onTick }: { card: KeepCard; onTick: (line: number, don
     <div className="keep-body" onClick={follow}>
       {parts.map((p, i) =>
         p.kind === "md" ? (
-          p.text.trim() ? <div key={i} className="keep-md" dangerouslySetInnerHTML={{ __html: html(p.text) }} /> : null
+          p.text.trim() ? <div key={i} className="keep-md rich" onClick={richClick} dangerouslySetInnerHTML={{ __html: html(p.text) }} /> : null
         ) : (
           <label key={i} className={`keep-todo ${p.done ? "done" : ""} ${p.indent ? "indent" : ""}`} onClick={(e) => e.stopPropagation()}>
             <input type="checkbox" checked={p.done} onChange={() => onTick(p.line, !p.done)} />
-            <span dangerouslySetInnerHTML={{ __html: html(p.text).trim().replace(/^<p>|<\/p>$/g, "") }} />
+            <span className="rich" onClick={richClick} dangerouslySetInnerHTML={{ __html: html(p.text).trim().replace(/^<p>|<\/p>$/g, "") }} />
           </label>
         ),
       )}

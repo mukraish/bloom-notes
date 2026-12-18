@@ -85,6 +85,9 @@ pub struct Link {
     pub why: Option<String>,
     /// You made this connection yourself.
     pub manual: bool,
+    /// For one the Gardener found: what the two notes have in common.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub because: Option<String>,
 }
 
 /// An open sprout, as the plant card lists it.
@@ -648,7 +651,7 @@ mod nudge_tests {
         let now = DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z").unwrap().with_timezone(&Utc);
         let at = |days: i64| (now - chrono::Duration::days(days)).to_rfc3339();
         let s = Seed { id: "hub".into(), title: "Migration".into(), created: at(2), updated: at(2), body: "- [ ] Get sign-off [Dec 10, 2026](date:2026-12-10)\n- [x] Runbook\n[PLAT-1](jira:PLAT-1)".into(), ..Default::default() };
-        let links: Vec<Link> = (0..5).map(|i| Link { id: format!("l{i}"), title: format!("L{i}"), score: 0.7, kind: None, why: None, manual: false }).collect();
+        let links: Vec<Link> = (0..5).map(|i| Link { id: format!("l{i}"), title: format!("L{i}"), score: 0.7, kind: None, why: None, manual: false, because: None }).collect();
         let p = assess(&s, None, now).connect(links, &s);
         assert_eq!(p.form, Form::Tree);
         assert_eq!(p.tickets, vec!["PLAT-1"]);

@@ -4,9 +4,12 @@
 // and handle they go by, so @Sam, @slee in Slack and Sam.Lee in Jira are one person.
 
 import { useEffect, useState } from "react";
+import { focusText } from "../lib/wrapup";
 import { api } from "../lib/api";
-import type { Farmer, FarmerPage, Farmers, FarmerSummary, ThemePage, ThemeSummary } from "../lib/types";
+import type { Asked, Farmer, FarmerPage, Farmers, FarmerSummary, ThemePage, ThemeSummary } from "../lib/types";
 import { SeedList } from "./Views";
+import { Inline } from "./Rich";
+import { DirectoryImport } from "./DirectoryImport";
 
 const SYSTEMS: { key: string; label: string; placeholder: string }[] = [
   { key: "email", label: "Email", placeholder: "sam.lee@company.com" },
@@ -51,6 +54,19 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
   const [data, setData] = useState<Farmers | null>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [by, setBy] = useState<"" | "department" | "manager" | "products">("");
+  // "Who do I ask about Kafka?"
+  const [asked, setAsked] = useState<Asked[]>([]);
+  useEffect(() => {
+    if (query.trim().length < 3) return setAsked([]);
+    let live = true;
+    const t = window.setTimeout(() => void api.whoToAsk(query).then((a) => live && setAsked(a)).catch(() => undefined), 250);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, [query]);
   const load = () => api.farmers().then(setData).catch((e) => notify(String(e)));
   useEffect(() => {
     load();
@@ -63,8 +79,19 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
   const shown = data.people.filter(
     (p) =>
       !q ||
-      [p.farmer.name, ...(p.farmer.aliases ?? []), ...Object.values(p.farmer.handles ?? {})].some((n) => n.toLowerCase().includes(q)),
+      [p.farmer.name, p.farmer.role, p.farmer.department, p.farmer.manager, p.farmer.company, p.farmer.duties, ...(p.farmer.products ?? []), ...(p.farmer.ask_about ?? []), ...(p.farmer.aliases ?? []), ...Object.values(p.farmer.handles ?? {})].some((n) =>
+        n?.toLowerCase().includes(q),
+      ),
   );
+  // One person can work on several things, so they can be in several groups.
+  const grouped = new Map<string, FarmerSummary[]>();
+  for (const p of shown) {
+    const v = by ? p.farmer[by] : "";
+    const keys = Array.isArray(v) ? v : [v ?? ""];
+    for (const k of keys.length ? keys : [""]) grouped.set(k, [...(grouped.get(k) ?? []), p]);
+  }
+  const sections = [...grouped].sort(([a], [b]) => Number(!a) - Number(!b) || a.localeCompare(b));
+  const missing = { "": "", department: "No department yet", manager: "No manager yet", products: "Nothing listed yet" }[by];
 
   const merge = async (from: string, into: string) => {
     await api.mergeFarmers(from, into);
@@ -82,7 +109,21 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
             so every @mention finds them.
           </p>
         </div>
+        <button className="ghost nowrap" onClick={() => setImporting(!importing)}>
+          🏢 Import who's who
+        </button>
       </div>
+
+      {importing && (
+        <DirectoryImport
+          notify={notify}
+          onClose={() => setImporting(false)}
+          onDone={() => {
+            setImporting(false);
+            load();
+          }}
+        />
+      )}
 
       {data.merges.length > 0 && (
         <section className="insight-card suggestions">
@@ -115,7 +156,7 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
       )}
 
       <div className="farmers-tools">
-        <input className="search-input" placeholder="Find someone: @Sam, slee, Sam.Lee…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="search-input" placeholder="Find someone, or who to ask: @Sam, Kafka, billing…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <form
           className="add-farmer"
           onSubmit={async (e) => {
@@ -133,11 +174,54 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
         </form>
       </div>
 
-      <div className="farmer-grid">
-        {shown.map((p) => (
-          <FarmerCard key={p.farmer.id} p={p} onOpen={() => onOpenFarmer(p.farmer.id)} />
+      <div className="segmented farmer-by" role="radiogroup" aria-label="Group by">
+        {(
+          [
+            ["", "Everyone"],
+            ["department", "By department"],
+            ["manager", "By manager"],
+            ["products", "By what they work on"],
+          ] as const
+        ).map(([k, label]) => (
+          <button key={k} role="radio" aria-checked={by === k} className={by === k ? "on" : ""} onClick={() => setBy(k)}>
+            {label}
+          </button>
         ))}
-        {shown.length === 0 && <p className="muted">No one matches. Mention someone with @ in a note and they'll show up here.</p>}
+      </div>
+
+      {asked.length > 0 && (
+        <section className="insight-card who-ask">
+          <h3>🙋 Who to ask</h3>
+          <ul>
+            {asked.map((a) => (
+              <li key={a.farmer.id}>
+                <button className="link-button" onClick={() => onOpenFarmer(a.farmer.id)}>
+                  {a.farmer.name}
+                </button>
+                {a.farmer.role && <span className="muted"> · {a.farmer.role}</span>}
+                <div className="small-text muted">{a.why.join(" · ")}</div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {by &&
+        sections.map(([name, people]) => (
+          <section key={name}>
+            <h2>
+              {name || missing} <span className="muted">{people.length}</span>
+            </h2>
+            <div className="farmer-grid">
+              {people.map((p) => (
+                <FarmerCard key={p.farmer.id} p={p} onOpen={() => onOpenFarmer(p.farmer.id)} />
+              ))}
+            </div>
+          </section>
+        ))}
+      <div className="farmer-grid">
+        {!by && shown.map((p) => <FarmerCard key={p.farmer.id} p={p} onOpen={() => onOpenFarmer(p.farmer.id)} />)}
+        {shown.length === 0 && asked.length === 0 && <p className="muted">No one matches. Mention someone with @ in a note and they'll show up here.</p>}
       </div>
     </div>
   );
@@ -152,8 +236,10 @@ function FarmerCard({ p, onOpen }: { p: FarmerSummary; onOpen: () => void }) {
         <div className="farmer-card-name">
           <strong>{p.farmer.name}</strong>
           {p.farmer.role && <span className="muted small-text">{p.farmer.role}</span>}
+          {(p.farmer.department || p.farmer.company) && <span className="muted small-text">{[p.farmer.department, p.farmer.company].filter(Boolean).join(", ")}</span>}
         </div>
       </div>
+      {(p.farmer.products ?? []).length > 0 && <div className="small-text">🛠 {p.farmer.products!.slice(0, 3).join(", ")}</div>}
       <div className="usage-line">
         <span title="Notes that mention them">📝 {p.notes}</span>
         {p.meetings > 0 && <span title="Meetings with notes">🗓️ {p.meetings}</span>}
@@ -196,6 +282,11 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
   const [page, setPage] = useState<FarmerPage | null>(null);
   const [edit, setEdit] = useState<Farmer | null>(null);
   const [aliasText, setAliasText] = useState("");
+  const [works, setWorks] = useState("");
+  const [askText, setAskText] = useState("");
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => void api.farmers().then((f) => setNames(f.people.map((p) => p.farmer.name))).catch(() => undefined), []);
+  const [preparing, setPreparing] = useState(false);
   const load = () =>
     api
       .farmer(id)
@@ -203,6 +294,8 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
         setPage(p);
         setEdit(p.summary.farmer);
         setAliasText((p.summary.farmer.aliases ?? []).join(", "));
+        setWorks((p.summary.farmer.products ?? []).join(", "));
+        setAskText((p.summary.farmer.ask_about ?? []).join(", "));
       })
       .catch((e) => notify(String(e)));
   useEffect(() => {
@@ -211,13 +304,32 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
   }, [id]);
   if (!page || !edit) return <div className="page muted">Reading…</div>;
   const f = page.summary.farmer;
+  const person = ([pid, name]: [string, string]) => (
+    <button key={pid} className="link-button" onClick={() => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "farmer", id: pid } }))}>
+      {name}
+    </button>
+  );
+  const field = (key: "role" | "department" | "company" | "manager" | "location", label: string, placeholder: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <input value={edit[key] ?? ""} placeholder={placeholder} list={key === "manager" ? "farmer-names" : undefined} onChange={(e) => setEdit({ ...edit, [key]: e.target.value || null })} />
+    </label>
+  );
+  const prepare = async () => {
+    setPreparing(true);
+    try {
+      const seed = await api.prepareOneOnOne(f.id);
+      onOpenSeed(seed.id);
+    } catch (e) {
+      notify(`Couldn't prepare the 1:1: ${e}`);
+    } finally {
+      setPreparing(false);
+    }
+  };
 
   const save = async () => {
-    const aliases = aliasText
-      .split(",")
-      .map((a) => a.trim())
-      .filter(Boolean);
-    await api.saveFarmer({ ...edit, aliases });
+    const list = (t: string) => t.split(",").map((a) => a.trim()).filter(Boolean);
+    await api.saveFarmer({ ...edit, aliases: list(aliasText), products: list(works), ask_about: list(askText) });
     notify(`Saved ${edit.name}.`);
     load();
   };
@@ -231,6 +343,7 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
         <Avatar name={f.name} />
         <div>
           <h1>{f.name}</h1>
+          {(f.role || f.department || f.company) && <div>{[f.role, f.department, f.company].filter(Boolean).join(" · ")}</div>}
           <div className="usage-line">
             <span>📝 {page.summary.notes} notes</span>
             {page.summary.meetings > 0 && <span>🗓️ {page.summary.meetings} meetings</span>}
@@ -238,10 +351,55 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
             <span>🕑 last mentioned {ago(page.summary.last_seen)}</span>
           </div>
         </div>
+        <div className="farmer-actions">
+          <button onClick={prepare} disabled={preparing} title="A new 1:1 note, filled in from your notes: how things are going, what they've been doing, issues, talking points and follow-ups">
+            {preparing ? "🧑‍🌾 Reading your notes…" : `🗣 Prepare a 1:1 with ${f.name.split(" ")[0]}`}
+          </button>
+        </div>
       </div>
 
       <div className="farmer-columns">
         <div>
+          {(f.manager || (page.reports ?? []).length > 0 || f.duties || (f.products ?? []).length > 0 || (f.ask_about ?? []).length > 0 || f.location) && (
+            <dl className="insight-card farmer-org">
+              {(f.ask_about ?? []).length > 0 && (
+                <>
+                  <dt>Ask about</dt>
+                  <dd>{f.ask_about!.join(", ")}</dd>
+                </>
+              )}
+              {(f.products ?? []).length > 0 && (
+                <>
+                  <dt>Works on</dt>
+                  <dd>{f.products!.join(", ")}</dd>
+                </>
+              )}
+              {f.duties && (
+                <>
+                  <dt>Duties</dt>
+                  <dd>{f.duties}</dd>
+                </>
+              )}
+              {f.manager && (
+                <>
+                  <dt>Reports to</dt>
+                  <dd>{page.manager ? person(page.manager) : f.manager}</dd>
+                </>
+              )}
+              {(page.reports ?? []).length > 0 && (
+                <>
+                  <dt>Manages</dt>
+                  <dd className="farmer-reports">{page.reports!.map(person)}</dd>
+                </>
+              )}
+              {f.location && (
+                <>
+                  <dt>Where</dt>
+                  <dd>{f.location}</dd>
+                </>
+              )}
+            </dl>
+          )}
           {page.todos.length > 0 && (
             <section className="insight-card">
               <h3>◻ Open to-dos with {f.name.split(" ")[0]}</h3>
@@ -249,7 +407,7 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
                 {page.todos.map((t) => (
                   <li key={`${t.seed_id}-${t.line}`}>
                     <button className="link-button" onClick={() => onOpenSeed(t.seed_id)}>
-                      {t.text}
+                      <Inline text={focusText(t.text)} />
                     </button>
                     <span className="muted small-text">
                       {t.seed_title}
@@ -279,10 +437,29 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
             <span>Name</span>
             <input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
           </label>
+          {field("role", "Job title", "Staff engineer")}
+          {field("department", "Department or team", "Platform")}
+          {field("manager", "Reports to", "Maria Chen")}
+          <datalist id="farmer-names">
+            {names.filter((n) => n !== f.name).map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
           <label className="field">
-            <span>Role or team</span>
-            <input value={edit.role ?? ""} placeholder="Staff engineer, Platform" onChange={(e) => setEdit({ ...edit, role: e.target.value || null })} />
+            <span>Works on</span>
+            <input value={works} placeholder="Billing, Checkout API" onChange={(e) => setWorks(e.target.value)} />
+            <small className="muted">Products, features or systems, comma-separated.</small>
           </label>
+          <label className="field">
+            <span>Duties</span>
+            <textarea rows={2} value={edit.duties ?? ""} placeholder="Runs the on-call rota; signs off schema changes" onChange={(e) => setEdit({ ...edit, duties: e.target.value || null })} />
+          </label>
+          <label className="field">
+            <span>Ask them about</span>
+            <input value={askText} placeholder="Kafka, vendor contracts" onChange={(e) => setAskText(e.target.value)} />
+          </label>
+          {field("company", "Company", "If not yours")}
+          {field("location", "Where", "Denver, or a time zone")}
           <label className="field">
             <span>Also goes by</span>
             <input value={aliasText} placeholder="Sammy, S. Lee" onChange={(e) => setAliasText(e.target.value)} />

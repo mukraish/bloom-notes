@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { FieldInfo, FieldNote } from "../lib/types";
 import { MOUND } from "./FarmScene";
-import { summaryHtml } from "./Insights";
+import { SummaryBody } from "./SummaryBody";
 
 const nav = (detail: unknown) => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail }));
 
@@ -130,7 +130,7 @@ export function FieldCard({ plot, page, onClose, onPlant, onOpen, onField }: { p
             </div>
             {f.summary.text ? (
               <>
-                <div className={`bed-summary-body ${writing ? "writing" : ""}`} dangerouslySetInnerHTML={{ __html: summaryHtml(f.summary.text) }} />
+                <SummaryBody summary={f.summary} writing={writing} />
                 {f.summary.stale && <div className="muted small-text">Things changed since this was written.</div>}
               </>
             ) : (

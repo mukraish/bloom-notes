@@ -90,7 +90,7 @@ fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
             format!("{}\n\nNotes:\n{notes}\n\nOpen to-dos:\n{}", f.farmer.name, if todos.is_empty() { "(none)".into() } else { todos })
         }
         "open_todos" => app
-            .sprouts(false)?
+            .sprouts(false, None)?
             .iter()
             .take(100)
             .map(|t| format!("- [ ] {}{} (in {})", t.text, t.due.as_ref().map(|d| format!(" due {d}")).unwrap_or_default(), t.seed_title))

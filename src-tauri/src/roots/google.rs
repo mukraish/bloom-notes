@@ -27,6 +27,8 @@ fn urls(base: &str) -> (String, String, String) {
     }
 }
 const SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
+const DIRECTORY_SCOPE: &str = "https://www.googleapis.com/auth/directory.readonly";
+const DIRECTORY_URL: &str = "https://people.googleapis.com/v1/people:listDirectoryPeople";
 
 #[derive(Default)]
 pub struct GoogleState {
@@ -43,12 +45,43 @@ fn random_string(len: usize) -> String {
 }
 
 /// Runs the browser sign-in and stores the refresh token in the keychain.
-pub async fn connect(
-    http: &reqwest::Client,
-    client_id: &str,
-    base: &str,
-    open_browser: impl FnOnce(&str) -> Result<()>,
-) -> Result<()> {
+pub async fn connect(http: &reqwest::Client, client_id: &str, base: &str, open_browser: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    sign_in(http, client_id, base, SCOPE, "google_refresh_token", open_browser).await
+}
+
+/// The company directory is a separate permission with its own token, so the
+/// calendar keeps working if your company doesn't allow it.
+pub async fn connect_directory(http: &reqwest::Client, client_id: &str, open_browser: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    sign_in(http, client_id, "", DIRECTORY_SCOPE, "google_directory_token", open_browser).await
+}
+
+/// Everyone in the company directory, as Google returns them.
+pub async fn directory(http: &reqwest::Client, client_id: &str) -> Result<Vec<Value>> {
+    let refresh = secrets::get("google_directory_token").ok_or_else(|| Error::msg("The Google directory isn't connected."))?;
+    let token = refreshed(http, client_id, "", &refresh).await?.0;
+    let (mut out, mut page) = (vec![], String::new());
+    // A hundred thousand people is plenty.
+    for _ in 0..100 {
+        let mut q = vec![("readMask", "names,emailAddresses,organizations,relations,locations"), ("sources", "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE"), ("pageSize", "1000")];
+        if !page.is_empty() {
+            q.push(("pageToken", &page));
+        }
+        let resp = http.get(DIRECTORY_URL).query(&q).bearer_auth(&token).send().await?;
+        let ok = resp.status().is_success();
+        let v: Value = resp.json().await?;
+        if !ok {
+            crate::bail!("Google said no: {}", v["error"]["message"].as_str().unwrap_or("the directory isn't available to this account"));
+        }
+        out.extend(v["people"].as_array().cloned().unwrap_or_default());
+        page = v["nextPageToken"].as_str().unwrap_or("").to_string();
+        if page.is_empty() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn sign_in(http: &reqwest::Client, client_id: &str, base: &str, scope: &str, keep_as: &str, open_browser: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     if client_id.trim().is_empty() {
         crate::bail!("Add your Google OAuth client ID in the Almanac first.");
     }
@@ -65,7 +98,7 @@ pub async fn connect(
         .append_pair("client_id", client_id.trim())
         .append_pair("redirect_uri", &redirect)
         .append_pair("response_type", "code")
-        .append_pair("scope", SCOPE)
+        .append_pair("scope", scope)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("access_type", "offline")
@@ -94,7 +127,7 @@ pub async fn connect(
     let Some(refresh) = resp["refresh_token"].as_str() else {
         crate::bail!("Google didn't return a refresh token: {}", resp["error_description"].as_str().unwrap_or("unknown error"));
     };
-    secrets::set("google_refresh_token", refresh)?;
+    secrets::set(keep_as, refresh)?;
     Ok(())
 }
 
@@ -111,7 +144,7 @@ async fn wait_for_code(listener: &TcpListener, expected_state: &str) -> Result<S
 
         let (status, page, outcome) = match (get("code"), get("error")) {
             (Some(code), _) if get("state").as_deref() == Some(expected_state) => {
-                ("200 OK", "🌼 Bloom Notes is connected to Google Calendar. You can close this tab.", Some(Ok(code)))
+                ("200 OK", "🌼 Bloom Notes is connected to Google. You can close this tab.", Some(Ok(code)))
             }
             (_, Some(err)) => ("200 OK", "Google sign-in was cancelled. You can close this tab.", Some(Err(Error::msg(format!("Google sign-in failed: {err}"))))),
             _ => ("404 Not Found", "", None),
@@ -133,13 +166,20 @@ async fn access_token(http: &reqwest::Client, client_id: &str, base: &str, st: &
         }
     }
     let refresh = secrets::get("google_refresh_token").ok_or_else(|| Error::msg("Google Calendar isn't connected."))?;
+    let (tok, ttl) = refreshed(http, client_id, base, &refresh).await?;
+    st.access = Some((tok.clone(), Instant::now() + ttl));
+    Ok(tok)
+}
+
+/// A fresh access token, and how long it lasts.
+async fn refreshed(http: &reqwest::Client, client_id: &str, base: &str, refresh: &str) -> Result<(String, Duration)> {
     let secret = secrets::get("google_client_secret").unwrap_or_default();
     let resp: Value = http
         .post(urls(base).1)
         .form(&[
             ("client_id", client_id.trim()),
             ("client_secret", secret.as_str()),
-            ("refresh_token", refresh.as_str()),
+            ("refresh_token", refresh),
             ("grant_type", "refresh_token"),
         ])
         .send()
@@ -150,8 +190,7 @@ async fn access_token(http: &reqwest::Client, client_id: &str, base: &str, st: &
         crate::bail!("Couldn't refresh Google access: {}", resp["error_description"].as_str().or(resp["error"].as_str()).unwrap_or("unknown"));
     };
     let ttl = resp["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
-    st.access = Some((tok.to_string(), Instant::now() + Duration::from_secs(ttl)));
-    Ok(tok.to_string())
+    Ok((tok.to_string(), Duration::from_secs(ttl)))
 }
 
 /// Today's timed events (cached for five minutes).
@@ -161,17 +200,30 @@ pub async fn todays_events(http: &reqwest::Client, client_id: &str, base: &str, 
             return Ok(events.clone());
         }
     }
-    let token = access_token(http, client_id, base, st).await?;
     let now = chrono::Local::now();
     let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).single().unwrap_or(now);
-    let end = start + ChronoDuration::days(1);
+    let events = events_between(http, client_id, base, st, start, start + ChronoDuration::days(1)).await?;
+    st.events = Some((events.clone(), Instant::now()));
+    Ok(events)
+}
+
+/// Meetings from `start` to `end`, in order (for picking one to link a note to).
+pub async fn events_between(
+    http: &reqwest::Client,
+    client_id: &str,
+    base: &str,
+    st: &mut GoogleState,
+    start: chrono::DateTime<chrono::Local>,
+    end: chrono::DateTime<chrono::Local>,
+) -> Result<Vec<CalendarEvent>> {
+    let token = access_token(http, client_id, base, st).await?;
     let resp: Value = http
         .get(urls(base).2)
         .bearer_auth(token)
         .query(&[
             ("singleEvents", "true"),
             ("orderBy", "startTime"),
-            ("maxResults", "50"),
+            ("maxResults", "250"),
             ("timeMin", &start.to_rfc3339()),
             ("timeMax", &end.to_rfc3339()),
         ])
@@ -180,9 +232,7 @@ pub async fn todays_events(http: &reqwest::Client, client_id: &str, base: &str, 
         .error_for_status()?
         .json()
         .await?;
-    let events: Vec<CalendarEvent> = resp["items"].as_array().map(|a| a.iter().filter_map(parse_event).collect()).unwrap_or_default();
-    st.events = Some((events.clone(), Instant::now()));
-    Ok(events)
+    Ok(resp["items"].as_array().map(|a| a.iter().filter_map(parse_event).collect()).unwrap_or_default())
 }
 
 /// The meeting you're in now, or one starting in the next 10 minutes,

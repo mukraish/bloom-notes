@@ -5,10 +5,11 @@
 // then it's planted.
 
 import { useEffect, useRef, useState } from "react";
+import { TidyReview } from "./TidyReview";
 import { api } from "../lib/api";
-import { markdownToHtml } from "../editor/markdown";
 import type { GardenTree, Route } from "../lib/types";
 import { asTodos, consequences, hints, merge, split, splitCount, type Piece } from "../lib/scratch";
+import { displayHtml } from "../lib/display";
 
 interface Props {
   tree: GardenTree | null;
@@ -44,6 +45,20 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
     setText(t);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void api.saveScratchpad(t), 500);
+  };
+
+  const [tidy, setTidy] = useState<{ before: string; after: string } | null>(null);
+  const [tidying, setTidying] = useState(false);
+  const runTidy = async () => {
+    setTidying(true);
+    const before = text;
+    try {
+      setTidy({ before, after: await api.tidy(before) });
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setTidying(false);
+    }
   };
 
   const sort = async () => {
@@ -123,10 +138,27 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
             suggests where it belongs.
           </p>
         </div>
-        <button onClick={sort} disabled={thinking || !text.trim()}>
-          {thinking ? "Reading…" : "🌱 Sort into the garden"}
-        </button>
+        <div className="page-actions">
+          <button className="ghost" onClick={runTidy} disabled={tidying || !text.trim()} title="Fix spelling and grammar only; you review the changes">
+            {tidying ? "Tidying…" : "✨ Tidy"}
+          </button>
+          <button onClick={sort} disabled={thinking || !text.trim()}>
+            {thinking ? "Reading…" : "🌱 Sort into the garden"}
+          </button>
+        </div>
       </div>
+      {tidy && (
+        <TidyReview
+          before={tidy.before}
+          after={tidy.after}
+          onCancel={() => setTidy(null)}
+          onAccept={() => {
+            if (text === tidy.before) change(tidy.after);
+            else notify("The scratchpad changed while Tidy was checking it. Run Tidy again.");
+            setTidy(null);
+          }}
+        />
+      )}
 
       <textarea
         className="scratch-input"
@@ -209,7 +241,7 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
                     {p.editing ? (
                       <textarea value={p.formatted} onChange={(e) => update(i, { formatted: e.target.value })} />
                     ) : (
-                      <div className="route-preview" dangerouslySetInnerHTML={{ __html: markdownToHtml(p.formatted.replace(/</g, "&lt;")) }} />
+                      <div className="route-preview rich" dangerouslySetInnerHTML={{ __html: displayHtml(p.formatted) }} />
                     )}
                   </div>
                 </div>

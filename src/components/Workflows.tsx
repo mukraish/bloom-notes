@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { AutomationsPanel } from "./Automations";
 import type { Almanac, GardenTree, Scope, Workflows } from "../lib/types";
 
 interface Props {
@@ -21,7 +22,7 @@ function ago(iso?: string) {
   return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
 }
 
-export function WorkflowsView({ tree, almanac, onAlmanac, onOpenSeed, onOpenFarmer, notify }: Props) {
+export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props) {
   const [data, setData] = useState<Workflows | null>(null);
   const [scopeKey, setScopeKey] = useState("all");
   const [themes, setThemes] = useState<string[]>([]);
@@ -57,11 +58,6 @@ export function WorkflowsView({ tree, almanac, onAlmanac, onOpenSeed, onOpenFarm
     } finally {
       setWriting(null);
     }
-  };
-
-  const toggle = async (key: "auto_daily_report" | "auto_weekly_report" | "auto_summaries") => {
-    if (!almanac) return;
-    onAlmanac(await api.saveAlmanac({ ...almanac, [key]: key === "auto_summaries" ? almanac.auto_summaries === false : !almanac[key] }));
   };
 
   if (!data) return <div className="page muted">Loading harvests…</div>;
@@ -175,22 +171,9 @@ export function WorkflowsView({ tree, almanac, onAlmanac, onOpenSeed, onOpenFarm
       </section>
 
       <section className="insight-card">
-        <h3>⚙️ Automations</h3>
-        <label className="toggle">
-          <input type="checkbox" checked={Boolean(almanac?.auto_daily_report)} onChange={() => toggle("auto_daily_report")} /> 🌇 Write a daily
-          wrap-up at 5pm on weekdays
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={Boolean(almanac?.auto_weekly_report)} onChange={() => toggle("auto_weekly_report")} /> 🗓️ Write a weekly
-          summary on Friday afternoons
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={almanac?.auto_summaries !== false} onChange={() => toggle("auto_summaries")} /> 🌿 Keep the Gardener's
-          summaries of fields and beds up to date: a few after each change, and every out-of-date one each morning
-        </label>
-        <p className="muted small-text">
-          Also running: a daily nudge about wilting notes and loose threads, and reminders you set on notes (🔔).
-        </p>
+        <h3>⏱ Automatic reports</h3>
+        <AutomationsPanel tree={tree} notify={notify} only={["reports"]} />
+        <p className="muted small-text">Tending, backups, the morning brief, nudges and the rest are in Almanac → ⏱ Automations.</p>
       </section>
 
       <section className="insight-card">

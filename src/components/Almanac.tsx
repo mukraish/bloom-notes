@@ -2,12 +2,18 @@
 // Tokens go straight to the OS keychain and are never shown again.
 
 import { forgetStrategy } from "./NoteHelper";
+import { applyTheme } from "../lib/theme";
 import { useEffect, useState } from "react";
+import { RhythmSettings } from "./RhythmSettings";
+import { AutomationsPanel } from "./Automations";
 import { api } from "../lib/api";
 import { StrategiesView } from "./Strategies";
+import { ListenSettings } from "./Listen";
 import { ModelSettings } from "./ModelSettings";
+import { ObsidianImport } from "./ObsidianImport";
 import type {
   Almanac as AlmanacT,
+  GardenTree,
   OllamaCheck,
   RootStatus,
 } from "../lib/types";
@@ -16,7 +22,8 @@ interface Props {
   onClose: () => void;
   onSaved: (a: AlmanacT) => void;
   /** Which tab opens first. */
-  tab?: "organize" | "settings";
+  tab?: "organize" | "settings" | "automations";
+  tree?: GardenTree | null;
   onChanged: () => void;
   notify: (msg: string) => void;
 }
@@ -27,6 +34,7 @@ export function Almanac({
   tab: firstTab = "organize",
   onChanged,
   notify,
+  tree = null,
 }: Props) {
   const [tab, setTab] = useState(firstTab);
   const [form, setForm] = useState<AlmanacT | null>(null);
@@ -68,17 +76,6 @@ export function Almanac({
         onChange={(e) => set(key, e.target.value as never)}
       />
       {hint && <small className="muted">{hint}</small>}
-    </label>
-  );
-  const number = (key: keyof AlmanacT, label: string) => (
-    <label className="field narrow">
-      <span>{label}</span>
-      <input
-        type="number"
-        min={1}
-        value={Number(form[key])}
-        onChange={(e) => set(key, Number(e.target.value) as never)}
-      />
     </label>
   );
   const check = (key: keyof AlmanacT, label: string) => (
@@ -130,7 +127,7 @@ export function Almanac({
   return (
     <div className="overlay" onMouseDown={onClose}>
       <div
-        className={`dialog ${tab === "organize" ? "wide" : ""}`}
+        className={`dialog ${tab === "organize" || tab === "automations" ? "wide" : ""}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="dialog-head">
@@ -148,13 +145,21 @@ export function Almanac({
             >
               ⚙️ Settings
             </button>
+            <button className={tab === "automations" ? "on" : ""} onClick={() => setTab("automations")}>
+              ⏱ Automations
+            </button>
           </div>
           <button className="ghost" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
 
-        {tab === "organize" ? (
+        {tab === "automations" ? (
+          <div className="dialog-body">
+            <p className="muted small-text">Everything Bloom does on its own. Each has its own switch and schedule; changes save as you make them.</p>
+            <AutomationsPanel tree={tree} notify={notify} />
+          </div>
+        ) : tab === "organize" ? (
           <div className="dialog-body">
             <StrategiesView
               almanac={form}
@@ -168,6 +173,31 @@ export function Almanac({
           </div>
         ) : (
           <div className="dialog-body">
+            <h3>Appearance</h3>
+            <div className="segmented theme-pick" role="radiogroup" aria-label="Appearance">
+              {(
+                [
+                  ["system", "🖥 Match system"],
+                  ["light", "☀️ Light"],
+                  ["dark", "🌙 Dark"],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v}
+                  role="radio"
+                  aria-checked={(form.theme ?? "system") === v}
+                  className={(form.theme ?? "system") === v ? "on" : ""}
+                  onClick={() => {
+                    set("theme", v);
+                    applyTheme(v);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <small className="muted">Applies right away; Save keeps it.</small>
+
             <h3>Garden</h3>
             <label className="field">
               <span>What kind of garden is this?</span>
@@ -196,20 +226,25 @@ export function Almanac({
               "Your seeds live here as Markdown files.",
             )}
 
-            <h3>Gardener (local LLM via Ollama)</h3>
+            <h3>Gardener (the AI that tends your notes)</h3>
             <div className={`status-line ${ollama?.ok ? "ok" : "warn"}`}>
               {ollama
                 ? ollama.ok
-                  ? `● Ollama is running (${ollama.models.length} models)`
+                  ? (form.provider ?? "ollama") === "ollama"
+                    ? `● Ollama is running (${ollama.models.length} models)`
+                    : `● ${ollama.message}`
                   : `● ${ollama.message}`
-                : "Checking Ollama…"}
+                : "Checking the Gardener…"}
             </div>
-            {text("ollama_url", "Ollama URL", "http://localhost:11434")}
-            <ModelSettings form={form} set={set} />
-            <div className="row">
-              {check("auto_tend", "Tend automatically")}
-              {number("tend_every_minutes", "Every (minutes)")}
-            </div>
+            <ModelSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
+            {text("ollama_url", (form.provider ?? "ollama") === "ollama" ? "Ollama URL" : "Ollama URL (for related notes)", "http://localhost:11434")}
+            <ListenSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
+            <p className="muted small-text">
+              How often the Gardener tends, and everything else it does on its own:{" "}
+              <button className="link-button" onClick={() => setTab("automations")}>
+                ⏱ Automations
+              </button>
+            </p>
 
             <div className="demo-roots">
               <div>
@@ -248,6 +283,9 @@ export function Almanac({
                 Use the demo services
               </button>
             </div>
+
+            <h3>Your day</h3>
+            <RhythmSettings />
 
             <h3>Roots: Google Calendar</h3>
             {text(
@@ -297,6 +335,8 @@ export function Almanac({
               roots?.confluence,
             )}
 
+            <ObsidianImport />
+
             <h3>Garden backup (GitHub)</h3>
             {text(
               "github_remote",
@@ -313,10 +353,12 @@ export function Almanac({
               credential helper). A fine-grained token needs “Contents: read and
               write” on this one repo.
             </small>
-            <div className="row">
-              {check("auto_sync", "Sync automatically")}
-              {number("sync_every_minutes", "Every (minutes)")}
-            </div>
+            <p className="muted small-text">
+              How often it backs up:{" "}
+              <button className="link-button" onClick={() => setTab("automations")}>
+                ⏱ Automations
+              </button>
+            </p>
 
             <h3>Typing</h3>
             {check(

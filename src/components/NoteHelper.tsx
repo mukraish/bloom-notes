@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { api } from "../lib/api";
 import { markdownToHtml } from "../editor/markdown";
-import type { Strategy, StrategyGuide } from "../lib/types";
+import type { NoteContext, NoteTool, Strategy, StrategyGuide } from "../lib/types";
 
 let cache: Promise<{ strategy: Strategy; guide?: StrategyGuide }> | null = null;
 /** The strategy in use and its guide, fetched once (refreshed when the Almanac saves). */
@@ -29,6 +29,8 @@ interface Nudge {
   action?: { label: string; markdown: string; at: "start" | "end" };
   /** A button that does something other than add text. */
   practice?: boolean;
+  /** A button that runs one of the Gardener's note tools. */
+  tool?: NoteTool;
 }
 
 /** Tips, principles or lessons: a list of points with no to-dos, outside a meeting. */
@@ -41,11 +43,20 @@ export function looksLikePractice(body: string, hasMeeting: boolean): boolean {
 }
 
 /** What a note seems to be missing, for this strategy. Exported for tests. */
-export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean): Nudge[] {
+export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean, kind: NoteContext["kind"] = "note", who?: string): Nudge[] {
   const words = body.replace(/[#*_`>[\]()-]/g, " ").split(/\s+/).filter(Boolean).length;
   const hasTodo = /^\s*[-*+] \[ \]/m.test(body);
   const out: Nudge[] = [];
+  // A 1:1 is a conversation: it gets talking points and follow-ups, not a value or a next action.
+  const conversation = kind === "one-on-one" || kind === "meeting";
+  if (kind === "one-on-one" && !/^#+\s*talking points/im.test(body)) {
+    out.push({ id: "talking", text: `Talking points${who ? ` for ${who}` : ""}: from your work together, open asks either way, and last time.`, tool: "talking" });
+  }
   if (words < 25) return out;
+  if (kind === "one-on-one" && !/\b(follow[- ]?up|check (on|in)|asked|ask(s)?\b)/i.test(body)) {
+    out.push({ id: "followups", text: "Anything to follow up on from before? The Gardener can list what's still open.", tool: "followups" });
+  }
+  if (conversation) return [...out, ...meetingNudges(body, hasMeeting || kind === "meeting", kind, hasTodo, words)];
   if (strategy === "gfd" && !/(\bvalue\b|\bimpact\b|\bsaves?\b|\bsavings\b|\bcustomers?\b|\brevenue\b|\bso that\b|\bbenefits?\b|\$\d)/i.test(body)) {
     out.push({ id: "value", text: "No value stated yet. Who benefits, and how? If no one can say, park it.", action: { label: "Add Value:", markdown: "**Value:** ", at: "start" } });
   }
@@ -55,10 +66,17 @@ export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean)
   if (strategy === "zettelkasten" && ((body.match(/^#+ /gm) ?? []).length >= 3 || words > 300)) {
     out.push({ id: "split", text: "This holds several ideas or runs long. One idea per note links better: consider splitting it." });
   }
-  if (hasMeeting && !/decid|decision|agreed/i.test(body)) {
+  out.push(...meetingNudges(body, hasMeeting, kind, hasTodo, words));
+  return out;
+}
+
+/** For meeting notes: decisions and who's doing what. A 1:1 skips the formal parts. */
+function meetingNudges(body: string, hasMeeting: boolean, kind: NoteContext["kind"], hasTodo: boolean, words: number): Nudge[] {
+  const out: Nudge[] = [];
+  if (hasMeeting && kind !== "one-on-one" && !/decid|decision|agreed/i.test(body)) {
     out.push({ id: "decisions", text: "Meeting notes usually say what was decided.", action: { label: "Add Decisions", markdown: "**Decisions**\n- ", at: "end" } });
   }
-  if (hasMeeting && !hasTodo) {
+  if (hasMeeting && kind !== "one-on-one" && !hasTodo) {
     out.push({ id: "actions", text: "No action items yet. Who's doing what, by when?", action: { label: "Add Action items", markdown: "**Action items**\n- [ ] ", at: "end" } });
   }
   if (words > 60 && !/\]\(person:|(^|\s)@\w/.test(body) && !/\]\(theme:|(^|\s)#[A-Za-z]/.test(body)) {
@@ -67,7 +85,10 @@ export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean)
   return out;
 }
 
-export function NoteHelper({ body, editor, hasMeeting, practice = false, onPractice }: { body: string; editor: Editor; hasMeeting: boolean; practice?: boolean; onPractice?: () => void }) {
+export function NoteHelper({ body, editor, hasMeeting, practice = false, onPractice, context, onTemplate }: { body: string; editor: Editor; hasMeeting: boolean; practice?: boolean; onPractice?: () => void; context?: NoteContext | null; onTemplate?: (t: { name: string; icon: string; body: string }) => void }) {
+  const kind = context?.kind ?? "note";
+  const who = context?.person?.[1];
+  const runTool = (t: NoteTool) => window.dispatchEvent(new CustomEvent("bloom:note-tool", { detail: t }));
   const [info, setInfo] = useState<{ strategy: Strategy; guide?: StrategyGuide } | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [tipIndex] = useState(() => Math.floor(Math.random() * 100));
@@ -77,12 +98,12 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
 
   const nudges = useMemo(() => {
     if (!info) return [];
-    const out: Nudge[] = practice ? [] : nudgesFor(body, info.strategy, hasMeeting);
+    const out: Nudge[] = practice ? [] : nudgesFor(body, info.strategy, hasMeeting, kind, who);
     if (!practice && onPractice && looksLikePractice(body, hasMeeting)) {
       out.unshift({ id: "practice", text: "This reads like something to keep practicing. Have its points come back on Today, spaced out?", practice: true });
     }
     return out.filter((n) => !hidden.has(n.id));
-  }, [body, info, hasMeeting, hidden, practice, onPractice]);
+  }, [body, info, hasMeeting, hidden, practice, onPractice, kind, who]);
   if (!info?.guide) return null;
   const g = info.guide;
   const empty = body.trim().split(/\s+/).filter(Boolean).length < 6;
@@ -101,8 +122,13 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
           <span className="note-helper-label">
             {g.emoji} Start from
           </span>
+          {(kind === "one-on-one" || kind === "meeting") && (
+            <button className="small" onClick={() => runTool("talking")} title="From your work together, open asks either way, and last time">
+              🗣 Talking points{who ? ` for ${who}` : ""}
+            </button>
+          )}
           {templates.map((t) => (
-            <button key={t.name} className="ghost small" onClick={() => insert(t.body, "end")}>
+            <button key={t.name} className="ghost small" onClick={() => (onTemplate ? onTemplate(t) : insert(t.body, "end"))}>
               {t.icon} {t.name}
             </button>
           ))}
@@ -123,6 +149,11 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
             {n.practice && onPractice && (
               <button className="ghost small" onClick={onPractice}>
                 🔁 Practice it
+              </button>
+            )}
+            {n.tool && (
+              <button className="ghost small" onClick={() => runTool(n.tool!)}>
+                {n.tool === "talking" ? "🗣 Get talking points" : "🔁 List follow-ups"}
               </button>
             )}
             {n.action && (

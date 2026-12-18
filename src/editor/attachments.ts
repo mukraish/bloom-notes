@@ -1,3 +1,4 @@
+import { isDark } from "../lib/theme";
 // Pictures, files and flowcharts in notes.
 //
 // Pasted or dropped files are copied into the garden's attachments/ folder
@@ -6,7 +7,7 @@
 //   ![whiteboard](attachments/2026-12-17-whiteboard-3kq9zt.png)
 //   [📎 budget.xlsx](attachments/2026-12-17-budget-7hy2ab.xlsx)
 //
-// ```mermaid code blocks show a live diagram under the code.
+// ```mermaid code blocks show a live diagram; ✎ Edit opens its text.
 
 import { Extension } from "@tiptap/core";
 import type { Editor } from "@tiptap/core";
@@ -118,9 +119,28 @@ export const FileDrop = Extension.create({
 
 let mermaidReady: Promise<typeof import("mermaid").default> | null = null;
 let diagramCount = 0;
-function loadMermaid() {
+
+/** Draws every ```mermaid block inside `root` in place of its code. */
+export async function drawDiagramsIn(root: HTMLElement) {
+  const blocks = Array.from(root.querySelectorAll("pre > code.language-mermaid"));
+  if (!blocks.length) return;
+  const mermaid = await loadMermaid();
+  for (const code of blocks) {
+    const pre = code.parentElement!;
+    try {
+      const { svg } = await mermaid.render(`bloom-diagram-${++diagramCount}`, repairFlowchart(code.textContent ?? ""));
+      const fig = document.createElement("div");
+      fig.className = "diagram-preview";
+      fig.innerHTML = svg; // mermaid's strict mode sanitizes labels
+      pre.replaceWith(fig);
+    } catch {
+      /* leave the code showing */
+    }
+  }
+}
+export function loadMermaid() {
   return (mermaidReady ??= import("mermaid").then((m) => {
-    const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    const dark = isDark();
     m.default.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral", fontFamily: "inherit" });
     return m.default;
   }));
@@ -142,42 +162,68 @@ export const DiagramCodeBlock = CodeBlock.extend({
       preview.contentEditable = "false";
       dom.appendChild(preview);
       let timer = 0;
+      let drawn: string | null = null; // the text the picture shows
       const draw = () => {
         const isChart = current.attrs.language === "chart";
         const isDiagram = current.attrs.language === "mermaid";
         dom.classList.toggle("is-diagram", isDiagram);
         dom.classList.toggle("is-chart", isChart);
-        code.className = current.attrs.language ? `language-${current.attrs.language}` : "";
+        const cls = current.attrs.language ? `language-${current.attrs.language}` : "";
+        if (code.className !== cls) code.className = cls;
         if (isChart) {
           preview.classList.remove("diagram-error");
+          drawn = null;
           preview.innerHTML = renderChart(current.textContent) + `<button type="button" class="chart-edit">${dom.classList.contains("editing") ? "Done" : "✎ Edit"}</button>`;
           return;
         }
         if (!isDiagram) {
           preview.innerHTML = "";
+          drawn = null;
           return;
         }
+        // A diagram shows only its picture; ✎ Edit opens the text behind it.
+        if (!preview.querySelector(".diagram-picture")) {
+          preview.innerHTML = `<div class="diagram-picture"></div><button type="button" class="chart-edit"></button>`;
+        }
+        const picture = preview.querySelector(".diagram-picture") as HTMLElement;
+        (preview.querySelector(".chart-edit") as HTMLElement).textContent = dom.classList.contains("editing") ? "Done" : "✎ Edit";
         window.clearTimeout(timer);
         timer = window.setTimeout(async () => {
           const text = current.textContent.trim();
-          if (!text) return;
+          if (text === drawn) return;
+          drawn = text;
+          if (!text) {
+            picture.textContent = "An empty diagram: press ✎ Edit to write one.";
+            preview.classList.add("diagram-error");
+            return;
+          }
           try {
             const mermaid = await loadMermaid();
             const { svg } = await mermaid.render(`bloom-diagram-${++diagramCount}`, repairFlowchart(text));
-            preview.innerHTML = svg; // mermaid's strict mode sanitizes labels
+            picture.innerHTML = svg; // mermaid's strict mode sanitizes labels
             preview.classList.remove("diagram-error");
+            dom.classList.remove("broken");
           } catch {
             preview.classList.add("diagram-error");
-            preview.textContent = "The diagram has a mistake; fix the code above to see it.";
+            dom.classList.add("broken"); // keep the text in view so it can be fixed
+            picture.textContent = "The diagram has a mistake; fix the text above to see it.";
           }
         }, 350);
       };
-      // A chart shows only its picture; ✎ Edit opens the text behind it.
+      const toggle = () => {
+        dom.classList.toggle("editing");
+        draw();
+      };
       preview.addEventListener("mousedown", (e) => {
         if (!(e.target as HTMLElement).closest(".chart-edit")) return;
         e.preventDefault();
-        dom.classList.toggle("editing");
-        draw();
+        toggle();
+      });
+      // Double-clicking the picture also opens its text.
+      preview.addEventListener("dblclick", (e) => {
+        if (current.attrs.language !== "mermaid" || dom.classList.contains("editing")) return;
+        e.preventDefault();
+        toggle();
       });
       draw();
       return {
@@ -189,7 +235,8 @@ export const DiagramCodeBlock = CodeBlock.extend({
           draw();
           return true;
         },
-        ignoreMutation: (m) => preview.contains(m.target as Node),
+        // Our own picture and the classes we set aren't edits to the note.
+        ignoreMutation: (m) => preview.contains(m.target as Node) || (m.type === "attributes" && (m.target === dom || m.target === code)),
         destroy: () => window.clearTimeout(timer),
       };
     };

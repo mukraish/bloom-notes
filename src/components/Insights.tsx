@@ -3,8 +3,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
-import { markdownToHtml } from "../editor/markdown";
+import { SummaryBody } from "./SummaryBody";
 import type { BedSummary, DayActivity, GardenSuggestion, Insights, SeedInsight, Usage } from "../lib/types";
+import { displayHtml } from "../lib/display";
 
 export function minutes(m: number) {
   const r = Math.round(m);
@@ -21,7 +22,7 @@ function when(iso?: string | null) {
 
 /** Summaries are written by a model: render their Markdown, never their HTML. */
 export function summaryHtml(md: string) {
-  return markdownToHtml(md.replace(/</g, "&lt;"));
+  return displayHtml(md);
 }
 
 /** The first line of a summary: "In short: …". */
@@ -98,7 +99,7 @@ export function BedSummaryPanel({ bedKey, refreshKey }: { bedKey: string; refres
       <UsageLine u={summary.usage} seeds={summary.seeds} open={summary.open_sprouts} overdue={summary.overdue_sprouts} />
       {open &&
         (summary.text ? (
-          <div className={`bed-summary-body ${writing ? "writing" : ""}`} dangerouslySetInnerHTML={{ __html: summaryHtml(summary.text) }} />
+          <SummaryBody summary={summary} writing={writing} />
         ) : (
           <p className="muted">{writing ? "Writing a summary…" : "No summary yet."}</p>
         ))}

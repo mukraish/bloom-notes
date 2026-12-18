@@ -2,10 +2,12 @@
 // connected it is and whose soil shows how it's doing. Roots join related
 // seeds. A garden can only hold so much: past that, mulch the quiet ones.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { Condition, Form, GardenTree, GardenViewData, Nudge, NudgeAction, Plant, Stage } from "../lib/types";
-import { FarmScene, MOUND, SCENE_HEIGHT, fieldWidth, packFields, vitality, type Effect, type Field } from "./FarmScene";
+import { FamilyTree } from "./FamilyTree";
+import { IsoValley } from "./IsoValley";
+import { MOUND, vitality, type Effect, type Field } from "./FarmScene";
 import { ConnectionCard } from "./ConnectionCard";
 import { FieldCard } from "./FieldCard";
 
@@ -22,6 +24,8 @@ const CONDITION_LABEL: Record<Condition, string> = {
 const FORM_ICON: Record<Form, string> = { tree: "🌳", flower: "🌸", fruit: "🍉" };
 const FORM_LABEL: Record<Form, string> = { tree: "Tree · a hub", flower: "Flower · a few ties", fruit: "Sprout · a loose end" };
 
+/** Notes waiting to be sorted before the Nursery feels crowded. */
+const NURSERY_LIMIT = 10;
 const STAGE_ORDER: Stage[] = ["bloomed", "budding", "growing", "sprouting", "seedling", "seed"];
 
 const ACTION_LABEL: Record<NudgeAction, string> = {
@@ -75,7 +79,8 @@ interface Props {
 export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
   const [fieldOpen, setFieldOpen] = useState<string | null>(() => new URLSearchParams(window.location.search).get("field"));
   const [data, setData] = useState<GardenViewData | null>(null);
-  const [filter, setFilter] = useState<"all" | "attention" | "thriving">("all");
+  // The tabs at the top, or one condition from the counts under the farm ("is:wilting").
+  const [filter, setFilter] = useState<"all" | "attention" | "thriving" | `is:${Plant["condition"]}`>("all");
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [hover, setHover] = useState<{ p: Plant; x: number; y: number } | null>(null);
   const [logOpen, setLogOpen] = useState(true);
@@ -90,44 +95,48 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
   const [effect, setEffect] = useState<Effect | null>(null);
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [aspect, setAspect] = useState(2);
   const [box, setBox] = useState({ w: 1000, h: 500 });
-  const [scene, setScene] = useState({ w: 1000, h: 450 });
-  const onSize = useCallback((w: number, h: number) => setScene((s) => (s.w === w && s.h === h ? s : { w, h })), []);
-  // remembered between visits
-  const [zoom, setZoomState] = useState<number | "fit">(() => {
-    const z = localStorage.getItem("bloom-farm-zoom");
-    return z === "fit" ? "fit" : Number(z) > 0 ? Number(z) : 1;
-  });
-  const setZoom = (z: number | "fit") => {
+  // Garden (the farm) or Tree (how notes hang together, like Airflow's graph
+  // view). Remembered between visits.
+  const [display, setDisplayState] = useState<"garden" | "tree">(() => (localStorage.getItem("bloom-garden-display") === "lineage" || localStorage.getItem("bloom-garden-display") === "tree" ? "tree" : "garden"));
+  const setDisplay = (d: "garden" | "tree") => {
+    localStorage.setItem("bloom-garden-display", d);
+    setDisplayState(d);
+  };
+  const [names, setNames] = useState(false);
+  useEffect(() => {
+    scrollRef.current?.scrollTo(0, 0);
+  }, [display]);
+  // 1 shows the whole farm; more zooms in. Remembered between visits.
+  const [zoom, setZoomState] = useState<number>(() => Math.min(4, Math.max(1, Number(localStorage.getItem("bloom-farm-zoom")) || 1)));
+  const setZoom = (z: number) => {
     localStorage.setItem("bloom-farm-zoom", String(z));
     setZoomState(z);
   };
-  const [roots, setRootsState] = useState<"mine" | "all">(() => (localStorage.getItem("bloom-farm-roots") === "all" ? "all" : "mine"));
+  const [roots, setRootsState] = useState<"mine" | "all">(() => (localStorage.getItem("bloom-farm-roots") === "mine" ? "mine" : "all"));
   const setRoots = (r: "mine" | "all") => {
     localStorage.setItem("bloom-farm-roots", r);
     setRootsState(r);
   };
   const [showMulch, setShowMulch] = useState(false);
 
-  // The scene fills the height; work out how wide it must be to fill the width too.
+  // The visible area, so zooming keeps the point under the pointer still.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      setAspect(el.clientWidth / Math.max(el.clientHeight, 1));
-      setBox({ w: el.clientWidth, h: el.clientHeight });
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setBox((b) => (Math.abs(b.w - w) < 2 && Math.abs(b.h - h) < 2 ? b : { w, h }));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [data === null]);
 
-  // Zoom: 1 fills the height; "fit" shows the whole farm.
-  const fit = Math.min(1, box.w / Math.max(1, (box.h * scene.w) / scene.h));
-  const z = zoom === "fit" ? 1 : zoom;
+  const z = zoom;
   const zoomTo = (next: number, cx = box.w / 2, cy = box.h / 2) => {
     const el = scrollRef.current;
-    const nz = Math.max(Math.min(fit, 0.3), Math.min(3, next));
+    const nz = Math.max(1, Math.min(4, next));
     if (!el) return setZoom(nz);
     const k = nz / z;
     const x = el.scrollLeft + cx;
@@ -219,19 +228,25 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
   const nudges = useMemo(() => new Map((data?.nudges ?? []).map((n) => [n.seed_id, n])), [data]);
   const byId = useMemo(() => new Map((data?.plants ?? []).map((p) => [p.id, p])), [data]);
   const suggested = useMemo(() => new Set(data?.mulch_suggestions ?? []), [data]);
+  const harvestInfo = useMemo(() => {
+    const hs = tree?.harvests ?? [];
+    const newest = hs.reduce<string | null>((m, h) => (!m || h.created > m ? h.created : m), null);
+    return { count: hs.length, newest };
+  }, [tree]);
   const picked = pickedId ? (byId.get(pickedId) ?? null) : null;
-  const focus = hover?.p.id ?? pickedId;
+  // Ties show for the plant you click, not the one under the pointer.
+  const focus = pickedId;
 
   // Seeds tied to the one in focus, either way round.
   const tied = useMemo(() => {
     const out = new Set<string>();
     if (!focus || !data) return out;
     for (const p of data.plants) {
-      if (p.id === focus) p.links.forEach((l) => out.add(l.id));
-      else if (p.links.some((l) => l.id === focus)) out.add(p.id);
+      if (p.id === focus) p.links.forEach((l) => (roots === "all" || l.manual) && out.add(l.id));
+      else if (p.links.some((l) => l.id === focus && (roots === "all" || l.manual))) out.add(p.id);
     }
     return out;
-  }, [focus, data]);
+  }, [focus, data, roots]);
 
   const fields: Field[] = useMemo(() => {
     if (!data) return [];
@@ -246,24 +261,45 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
       tree?.plots.find((x) => x.slug === plot)?.beds.find((b) => b.slug === bed)?.title ?? bed.replace(/-/g, " ");
     const plotTitle = (plot: string) =>
       plot === "nursery" ? "Nursery" : (tree?.plots.find((x) => x.slug === plot)?.title ?? plot.replace(/-/g, " "));
-    const out: Field[] = [...byPlot.entries()].map(([plot, beds]) => ({
-      key: plot,
-      title: plotTitle(plot),
-      beds: [...beds.entries()].map(([bed, plants]) => ({
-        key: bed,
-        title: plot === "nursery" ? "Not sorted yet" : bedTitle(plot, bed),
-        plants: [...plants].sort((a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage)),
-      })),
-    }));
-    // The nursery sits at the far end.
-    return out.sort((a, b) => (a.key === "nursery" ? 1 : b.key === "nursery" ? -1 : 0));
+    // Relevance: the most important plant decides a bed's place, the beds a field's.
+    const weight = (ps: Plant[]) => Math.max(0, ...ps.map((p) => p.importance));
+    const out: Field[] = [...byPlot.entries()].map(([plot, beds]) => {
+      const def = data.fields?.find((f) => f.slug === plot);
+      return {
+        key: plot,
+        title: plotTitle(plot),
+        place: plot === "nursery" ? "nw" : def?.place,
+        limit: plot === "nursery" ? NURSERY_LIMIT : (def?.limit ?? null),
+        size: plot === "nursery" ? [...beds.values()].flat().length : beds.size,
+        beds: [...beds.entries()]
+          .map(([bed, plants]) => ({
+            key: bed,
+            title: plot === "nursery" ? "Not sorted yet" : bedTitle(plot, bed),
+            plants: [...plants].sort((a, b) => b.importance - a.importance || STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage)),
+          }))
+          .sort((a, b) => weight(b.plants) - weight(a.plants)),
+      };
+    });
+    // Most relevant field first: the strategy's own order, the Nursery last.
+    const rank = (f: Field) => (f.key === "nursery" ? 99 : (data.fields?.findIndex((x) => x.slug === f.key) ?? -1) + 1 || 50);
+    return out.sort((a, b) => rank(a) - rank(b));
   }, [data, tree]);
+
+  // Keyboard: the handler is refreshed every render, the listener set once.
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  const [helpOpen, setHelpOpen] = useState(false);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
 
   if (!data) return <div className="page muted">Walking the garden…</div>;
 
   const needsYou = (p: Plant) => vitality(p) < 0.5 || nudges.has(p.id);
   const dimmed = (p: Plant) => {
     if (focus && p.id !== focus && !tied.has(p.id)) return true;
+    if (filter.startsWith("is:")) return p.condition !== filter.slice(3);
     return filter === "attention" ? !needsYou(p) : filter === "thriving" ? needsYou(p) : false;
   };
 
@@ -354,20 +390,86 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
       return "Back in the garden.";
     });
 
-  // "Fit": the fields wrap onto as many rows as show them largest, like a map.
-  const overview = (() => {
-    if (zoom !== "fit" || !fields.length) return null;
-    let best = { rows: [fields], width: 1, scale: 0 };
-    for (let r = 1; r <= Math.min(6, fields.length); r++) {
-      const rows = packFields(fields, r);
-      const width = Math.max(...rows.map((row) => row.reduce((n, f) => n + fieldWidth(f), 0))) + 60 + (data.mulch.length ? 170 : 0);
-      const scale = Math.min(box.w / width, box.h / (rows.length * SCENE_HEIGHT));
-      if (scale > best.scale) best = { rows, width, scale };
-    }
-    return best;
-  })();
 
-  const total = data.plants.length;
+  const pickPlant = (p: Plant) => {
+    setFieldOpen(null);
+    setPickedId(p.id === pickedId ? null : p.id);
+    setGraftOpen(false);
+  };
+  const pickLink = (a: string, b: string) => {
+    setFieldOpen(null);
+    setPickedId(null);
+    setPileOpen(false);
+    setLink({ a, b });
+  };
+  const pickField = (key: string) => {
+    setPickedId(null);
+    setLink(null);
+    setPileOpen(false);
+    setFieldOpen(key === fieldOpen ? null : key);
+  };
+
+  // Every plant in the order you see them: field by field, bed by bed.
+  const order = fields.flatMap((f) => f.beds.flatMap((b) => b.plants)).filter((p) => !dimmed(p) || p.id === pickedId);
+  keys.current = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest("input, textarea, select, [contenteditable='true']") || t.isContentEditable)) return;
+    const k = e.key;
+    const handled = () => e.preventDefault();
+    if (k === "Escape") {
+      // Close the top-most thing that's open, one at a time.
+      if (helpOpen) setHelpOpen(false);
+      else if (graftOpen) setGraftOpen(false);
+      else if (connectOpen) setConnectOpen(false);
+      else if (link) setLink(null);
+      else if (pileOpen) setPileOpen(false);
+      else if (fieldOpen) setFieldOpen(null);
+      else if (pickedId) setPickedId(null);
+      else if (filter !== "all") setFilter("all");
+      else return;
+      return handled();
+    }
+    if (k === "ArrowRight" || k === "ArrowLeft" || k === "j" || k === "k") {
+      if (!order.length) return;
+      const i = order.findIndex((p) => p.id === pickedId);
+      const step = k === "ArrowRight" || k === "j" ? 1 : -1;
+      const next = i < 0 ? (step > 0 ? order[0] : order[order.length - 1]) : order[(i + step + order.length) % order.length];
+      setFieldOpen(null);
+      setLink(null);
+      setGraftOpen(false);
+      setPickedId(next.id);
+      return handled();
+    }
+    if (k === "Enter" || k === "o") {
+      if (!pickedId) return;
+      act(pickedId, "open");
+      return handled();
+    }
+    const map: Record<string, () => void> = {
+      g: () => setDisplay("garden"),
+      t: () => setDisplay("tree"),
+      n: () => setNames(!names),
+      l: () => setRoots(roots === "all" ? "mine" : "all"),
+      a: () => setLogOpen(!logOpen),
+      "1": () => setFilter("all"),
+      "2": () => setFilter("attention"),
+      "3": () => setFilter("thriving"),
+      "+": () => display === "garden" && zoomTo(z * 1.25),
+      "=": () => display === "garden" && zoomTo(z * 1.25),
+      "-": () => display === "garden" && zoomTo(z / 1.25),
+      "0": () => display === "garden" && zoomTo(1),
+      "?": () => setHelpOpen(!helpOpen),
+    };
+    const f = map[k];
+    if (!f) return;
+    f();
+    handled();
+  };
+
+  // A full Parked or Archive is fine: only the fields you work in crowd the farm.
+  const total = data.plants.length - (data.resting ?? 0);
+  const crowded = fields.filter((f) => f.limit != null && (f.size ?? 0) > f.limit);
   const over = total - data.capacity;
   const score = gardenHealth(data.plants);
   const fruit = data.plants.reduce((n, p) => n + p.done_sprouts, 0) + data.mulch.reduce((n, p) => n + p.done_sprouts, 0);
@@ -421,6 +523,24 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
         </div>
       </div>
 
+      {crowded.length > 0 && (
+        <div className="farm-alert crowded">
+          <span className="farm-alert-icon">🧺</span>
+          <div>
+            {crowded.map((f) => (
+              <div key={f.key}>
+                <strong>{f.title} is crowded:</strong>{" "}
+                {f.key === "nursery"
+                  ? `${f.size} notes are waiting to be sorted (about ${f.limit} is plenty). Tend them so they find a bed.`
+                  : `${f.size} beds, where about ${f.limit} is plenty. Move the least valuable to ${data.fields?.find((x) => x.rests)?.title ?? "a resting field"} so the rest get done.`}
+              </div>
+            ))}
+          </div>
+          <button className="ghost" onClick={() => pickField(crowded[0].key)}>
+            Open {crowded[0].title}
+          </button>
+        </div>
+      )}
       {over > 0 && (
         <div className="farm-alert">
           <span className="farm-alert-icon">🌾</span>
@@ -437,28 +557,42 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
         </div>
       )}
 
-      <div className="farm-stage">
+      <div className={`farm-stage ${display === "tree" ? "lineage" : ""} ${picked ? "picked" : ""}`}>
         <div className="farm-tools" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="farm-zoom" role="group" aria-label="Zoom">
-            <button title="Zoom out (⌘ scroll or pinch)" onClick={() => zoomTo(z / 1.25)} disabled={!!overview || z <= Math.min(fit, 0.3) + 0.001}>
-              −
+          <div className="farm-zoom farm-views" role="tablist" aria-label="View">
+            <button role="tab" aria-selected={display === "garden"} className={display === "garden" ? "on" : ""} title="Your work as a farm you tend" onClick={() => setDisplay("garden")}>
+              🌻 Garden
             </button>
-            <button className="farm-zoom-level" title="Back to 100%" onClick={() => zoomTo(1)}>
-              {overview ? "Map" : `${Math.round(z * 100)}%`}
-            </button>
-            <button title="Zoom in" onClick={() => (overview ? setZoom(1) : zoomTo(z * 1.25))} disabled={z >= 3}>
-              +
-            </button>
-            <button title="Show the whole farm" className={zoom === "fit" ? "on" : ""} onClick={() => setZoom(zoom === "fit" ? 1 : "fit")}>
-              Fit
+            <button role="tab" aria-selected={display === "tree"} className={display === "tree" ? "on" : ""} title="How your notes hang together: field → bed → note, with ties" onClick={() => setDisplay("tree")}>
+              🌳 Tree
             </button>
           </div>
-          <div className="farm-zoom" role="group" aria-label="Roots">
-            <span className="farm-tools-label">Roots</span>
-            <button className={roots === "mine" ? "on" : ""} title="Roots you made ([[links]], saved ties), and one bundle per pair of fields. Hover a plant for all of its roots." onClick={() => setRoots("mine")}>
+          {display === "garden" && (
+            <div className="farm-zoom" role="group" aria-label="Zoom">
+              <button title="Zoom out (⌘ scroll or pinch)" onClick={() => zoomTo(z / 1.25)} disabled={z <= 1}>
+                −
+              </button>
+              <button className="farm-zoom-level" title="See the whole farm" onClick={() => setZoom(1)}>
+                {z <= 1 ? "Whole farm" : `${Math.round(z * 100)}%`}
+              </button>
+              <button title="Zoom in (⌘ scroll or pinch)" onClick={() => zoomTo(z * 1.25)} disabled={z >= 4}>
+                +
+              </button>
+            </div>
+          )}
+          {display === "garden" && (
+            <div className="farm-zoom" role="group" aria-label="Names">
+              <button className={names ? "on" : ""} onClick={() => setNames(!names)} title="Show every plant's name">
+                Names
+              </button>
+            </div>
+          )}
+          <div className="farm-zoom" role="group" aria-label="Ties">
+            <span className="farm-tools-label">Ties</span>
+            <button className={roots === "mine" ? "on" : ""} title="When you pick a plant: only the ties you made ([[links]], saved connections)" onClick={() => setRoots("mine")}>
               Yours
             </button>
-            <button className={roots === "all" ? "on" : ""} title="Every root, including notes that read alike" onClick={() => setRoots("all")}>
+            <button className={roots === "all" ? "on" : ""} title="When you pick a plant: every tie, including ones the Gardener found because the notes are about similar things" onClick={() => setRoots("all")}>
               All
             </button>
           </div>
@@ -470,89 +604,55 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerLeave={onPointerUp}
-          data-map={overview ? "" : undefined}
-          style={{ ["--farm-h" as string]: `${Math.round(box.h * z)}px`, ["--farm-pad" as string]: `${Math.max(0, Math.round((box.h - box.h * z) / 2))}px` }}
+          data-lineage={display === "tree" ? "" : undefined}
+          data-zoomed={display === "garden" && z > 1 ? "" : undefined}
         >
           {total === 0 && data.mulch.length === 0 ? (
             <div className="farm-empty">Nothing planted yet. Start a seed and it will sprout here.</div>
-          ) : (
-            overview ? (
-              <div className="farm-map" style={{ width: Math.floor(overview.scale * overview.width) }}>
-                {overview.rows.map((row, i) => (
-                  <FarmScene
-                    key={row.map((f) => f.key).join("|")}
-                    fields={row}
-                    mulchCount={i === overview.rows.length - 1 ? data.mulch.length : 0}
-                    aspect={overview.width / SCENE_HEIGHT}
-                  nudges={nudges}
-                  highlight={pickedId}
-                  focus={focus}
-                  suggested={over > 0 && showMulch ? suggested : new Set()}
-                  roots={roots}
-                  effect={effect}
-                  onMulchPile={() => setPileOpen(true)}
-                  dimmed={dimmed}
-                  onPick={(p) => {
-                    setFieldOpen(null);
-                    setPickedId(p.id === pickedId ? null : p.id);
-                    setGraftOpen(false);
-                  }}
-                  onHover={(p, x, y) => setHover(p ? { p, x, y } : null)}
-                  onFieldPick={(key) => {
-                    setPickedId(null);
-                    setLink(null);
-                    setPileOpen(false);
-                    setFieldOpen(key === fieldOpen ? null : key);
-                  }}
-                  onLinkPick={(a, b) => {
-                    setFieldOpen(null);
-                    setPickedId(null);
-                    setPileOpen(false);
-                    setLink({ a: a.id, b: b.id });
-                  }}
-                  />
-                ))}
-              </div>
-            ) : (
-            <FarmScene
+          ) : display === "tree" ? (
+            <FamilyTree
               fields={fields}
-              onSize={onSize}
-              mulchCount={data.mulch.length}
+              highlight={pickedId}
+              focus={focus}
+              dimmed={dimmed}
+              roots={roots}
+              onPick={pickPlant}
+              onHover={(p, x, y) => setHover(p ? { p, x, y } : null)}
+              onFieldPick={pickField}
+              onLinkPick={pickLink}
+            />
+          ) : (
+            <IsoValley
+              fields={fields}
               nudges={nudges}
               highlight={pickedId}
               focus={focus}
-              suggested={over > 0 && showMulch ? suggested : new Set()}
-              roots={roots}
-              effect={effect}
-              onMulchPile={() => setPileOpen(true)}
               dimmed={dimmed}
-              onPick={(p) => {
-                setFieldOpen(null);
-                setPickedId(p.id === pickedId ? null : p.id);
-                setGraftOpen(false);
-              }}
+              roots={roots}
+              names={names}
+              effect={effect}
+              mulchCount={data.mulch.length}
+              onMulchPile={() => setPileOpen(true)}
+              suggested={over > 0 && showMulch ? suggested : new Set()}
+              size={z > 1 ? { w: Math.round(box.w * z), h: Math.round(box.h * z) } : null}
+              onPick={pickPlant}
               onHover={(p, x, y) => setHover(p ? { p, x, y } : null)}
-              onFieldPick={(key) => {
-                setPickedId(null);
-                setLink(null);
-                setPileOpen(false);
-                setFieldOpen(key === fieldOpen ? null : key);
-              }}
-              onLinkPick={(a, b) => {
-                setFieldOpen(null);
-                setPickedId(null);
-                setPileOpen(false);
-                setLink({ a: a.id, b: b.id });
-              }}
-              aspect={aspect}
+              onFieldPick={pickField}
+              onLinkPick={pickLink}
+              harvests={harvestInfo}
             />
-            )
           )}
-
         </div>
           <div className="farm-counts">
             {counts.map(([c, n]) => (
-              <span key={c} className={n === 0 ? "zero" : ""} onClick={() => setFilter(c === "thriving" ? "thriving" : "attention")}>
+              <span
+                key={c}
+                role="button"
+                aria-pressed={filter === `is:${c}`}
+                title={filter === `is:${c}` ? "Show everything again" : `Show only the ${CONDITION_LABEL[c].toLowerCase()} ones`}
+                className={`${n === 0 ? "zero" : ""} ${filter === `is:${c}` ? "on" : ""}`}
+                onClick={() => n > 0 && setFilter(filter === `is:${c}` ? "all" : `is:${c}`)}
+              >
                 <i style={{ background: MOUND[c] }} /> {n} {CONDITION_LABEL[c].toLowerCase()}
               </span>
             ))}
@@ -560,7 +660,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
 
         <aside className={`quest-log ${logOpen ? "open" : ""}`}>
           <button className="quest-toggle" onClick={() => setLogOpen(!logOpen)}>
-            📜 Quests {data.nudges.length > 0 && <span className="count attention">{data.nudges.length}</span>}
+            🔔 Needs attention {data.nudges.length > 0 && <span className="count attention">{data.nudges.length}</span>}
           </button>
           {logOpen && (
             <div className="quest-list">
@@ -595,7 +695,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
 
         {picked && (
           <div className={`plant-card cond-${picked.condition}`}>
-            <div className="plant-card-head" style={{ background: `linear-gradient(135deg, ${MOUND[picked.condition]}33, transparent)` }}>
+            <div className="plant-card-head" style={{ backgroundImage: `linear-gradient(135deg, ${MOUND[picked.condition]}33, transparent)` }}>
               <div className="plant-card-icon">{picked.stage === "seed" || picked.stage === "seedling" ? "🌰" : FORM_ICON[picked.form]}</div>
               <div className="plant-card-heading">
                 <h3 className="plant-card-title">{picked.title || "Untitled seed"}</h3>
@@ -628,22 +728,22 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
             </div>
 
             {picked.open_items.length > 0 && (
-              <div className="plant-section">
-                <div className="plant-section-label">🌱 Open sprouts</div>
+              <details className="plant-fold" open={picked.open_items.some((s) => s.overdue)}>
+                <summary>🌱 Open sprouts <span className="count">{picked.open_items.length}</span></summary>
                 <ul className="plant-sprouts">
                   {picked.open_items.slice(0, 5).map((s, i) => (
                     <li key={i} className={s.overdue ? "overdue" : ""}>
-                      <span>{s.text}</span>
+                      <span>{s.text.replace(/\[([^\]]+)\]\((?:person|theme|jira|date):[^)]*\)/g, "$1")}</span>
                       {s.due && <span className="due">{s.overdue ? "⏰ " : ""}{shortDate(s.due)}</span>}
                     </li>
                   ))}
                 </ul>
                 {picked.open_items.length > 5 && <p className="muted small-text">and {picked.open_items.length - 5} more</p>}
-              </div>
+              </details>
             )}
 
-            <div className="plant-section">
-              <div className="plant-section-label">🪢 Roots · {picked.connections} {picked.connections === 1 ? "connection" : "connections"}</div>
+            <details className="plant-fold">
+              <summary>🪢 Ties <span className="count">{picked.links.length + picked.tickets.length + (picked.meeting ? 1 : 0)}</span></summary>
               {picked.connections === 0 && <p className="muted small-text">Nothing connects to it yet.</p>}
               <div className="plant-roots">
                 {picked.links.map((l) => {
@@ -655,6 +755,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                         {l.title || "Untitled seed"}
                         {l.kind && <em className="root-kind"> · {l.kind}</em>}
                       </button>
+                      {!l.manual && !l.why && l.because && <span className="root-because">similar topic: {l.because}</span>}
                       <button className="link-button small-text" title={l.why || "Say why they're connected"} onClick={() => setLink({ a: picked.id, b: l.id })}>
                         {l.why || l.kind ? "🪢" : "＋ why"}
                       </button>
@@ -692,17 +793,23 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                     ))}
                 </select>
               )}
-            </div>
+            </details>
 
-            <div className="meters">
-              <Meter label="☀️ Sunlight" value={picked.sunlight} hint={`opened ${ago(picked.days_since_visit)}`} />
-              <Meter label="💧 Water" value={picked.water} hint={`edited ${ago(picked.days_since_edit)}`} />
-            </div>
+            <details className="plant-fold">
+              <summary>☀️ Care <span className="muted small-text">opened {ago(picked.days_since_visit)} · edited {ago(picked.days_since_edit)}</span></summary>
+              <div className="meters">
+                <Meter label="☀️ Sunlight" value={picked.sunlight} hint={`opened ${ago(picked.days_since_visit)}`} />
+                <Meter label="💧 Water" value={picked.water} hint={`edited ${ago(picked.days_since_edit)}`} />
+              </div>
+            </details>
 
             <div className="plant-card-actions">
               <button className="small" disabled={busy} onClick={() => act(picked.id, "open")}>
-                ☀️ Open
+                ☀️ Open note
               </button>
+              <details className="plant-more">
+                <summary>More…</summary>
+                <div className="plant-more-menu">
               <button className="small" disabled={busy} onClick={() => act(picked.id, "mulch")} title="Rest it off the farm until you write in it again">
                 🌾 Mulch
               </button>
@@ -712,6 +819,8 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
               <button className="small compost" disabled={busy} onClick={() => act(picked.id, "compost")}>
                 🍂 Compost
               </button>
+                </div>
+              </details>
             </div>
             {graftOpen && (
               <div className="graft-picker">
@@ -803,6 +912,42 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
         )}
       </div>
 
+      {helpOpen && (
+        <div className="shortcut-help" role="dialog" aria-label="Keyboard shortcuts" onClick={() => setHelpOpen(false)}>
+          <div className="shortcut-card" onClick={(e) => e.stopPropagation()}>
+            <div className="shortcut-head">
+              <strong>⌨️ Garden shortcuts</strong>
+              <button className="ghost small" onClick={() => setHelpOpen(false)} aria-label="Close">
+                ✕
+              </button>
+            </div>
+            <dl>
+              {(
+                [
+                  ["Esc", "Close what's open (one at a time), then let go of the picked plant"],
+                  ["← →  or  j k", "Pick the previous / next plant"],
+                  ["Enter  or  o", "Open the picked note"],
+                  ["g / t", "Garden view / Tree view"],
+                  ["+  −  0", "Zoom in / out / whole farm"],
+                  ["n", "Show every plant's name"],
+                  ["l", "Ties: yours only ↔ all"],
+                  ["1  2  3", "Everything / Needs you / Flourishing"],
+                  ["a", "Show or hide Needs attention"],
+                  ["?", "This list"],
+                ] as const
+              ).map(([k, d]) => (
+                <div key={k}>
+                  <dt>
+                    <kbd>{k}</kbd>
+                  </dt>
+                  <dd>{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      )}
+
       <div className="farm-legend">
         <span>
           <i className="swatch glow" /> <b>Glowing</b>: needs you (see the list)
@@ -814,10 +959,15 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
           <b>Dark soil</b>: written in lately · <b>faded</b>: could rest
         </span>
         <span>
-          <b>Plants</b> 🌳 a hub · 🌷 a few ties · 🌱 a loose end · colour = its bed
+          <b>Plants</b> 🌳 a hub · 🌷 a few ties · 🌱 a loose end · colour = its field
         </span>
         <span>
-          <b>Roots</b>: ones you made ([[links]]), a bundle between fields; hover a plant for all of its own · ⌘ scroll to zoom, drag to move
+          <b>Roots</b>: click a plant to see what it's tied to (the rest fades), click a label to say what the tie is about · ⌘ scroll to zoom
+        </span>
+        <span>
+          <button className="link-button" onClick={() => setHelpOpen(true)}>
+            <kbd>?</kbd> Keyboard shortcuts
+          </button>
         </span>
       </div>
     </div>

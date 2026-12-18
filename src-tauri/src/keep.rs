@@ -77,8 +77,8 @@ pub fn board(app: &App) -> Result<KeepBoard> {
         let sprouts = text::sprouts(&s.id, &s.title, s.bed.as_deref(), &s.body);
         let title = if s.title.is_empty() { "Untitled".to_string() } else { s.title.clone() };
         let practice_due = due.get(&s.id).copied().unwrap_or(0);
-        if let Some(r) = s.remind.as_deref().filter(|r| *r <= today.as_str()) {
-            review.push(ReviewItem { id: s.id.clone(), title: title.clone(), why: if r == today { "Reminder for today".into() } else { format!("Reminder from {r}") }, kind: "remind".into() });
+        if let Some(r) = s.remind.as_deref().filter(|r| crate::reminders::is_due(r, &crate::reminders::now_key())) {
+            review.push(ReviewItem { id: s.id.clone(), title: title.clone(), why: if r.starts_with(&today) { "Reminder for today".into() } else { format!("Reminder from {}", &r[..10.min(r.len())]) }, kind: "remind".into() });
         }
         if practice_due > 0 {
             review.push(ReviewItem { id: s.id.clone(), title: title.clone(), why: format!("{practice_due} {} to practice", if practice_due == 1 { "point" } else { "points" }), kind: "practice".into() });

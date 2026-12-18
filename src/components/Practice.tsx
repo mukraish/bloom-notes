@@ -4,8 +4,9 @@
 
 import { useState } from "react";
 import { api } from "../lib/api";
-import { markdownToHtml } from "../editor/markdown";
 import type { PracticeAnswer, PracticeCard as Card } from "../lib/types";
+import { displayHtml } from "../lib/display";
+import { richClick } from "./Rich";
 
 /** One point to practice, with the three answers. */
 export function PracticeCard({ card, onAnswered, onOpen }: { card: Card; onAnswered: (a: PracticeAnswer, due: string) => void; onOpen?: (id: string) => void }) {
@@ -34,7 +35,7 @@ export function PracticeCard({ card, onAnswered, onOpen }: { card: Card; onAnswe
           {card.new ? " · new" : card.streak > 0 ? ` · practiced ${card.streak}× in a row` : ""}
         </span>
       </div>
-      <div className="practice-text" dangerouslySetInnerHTML={{ __html: markdownToHtml(card.text.replace(/</g, "&lt;")) }} />
+      <div className="practice-text rich" onClick={richClick} dangerouslySetInnerHTML={{ __html: displayHtml(card.text) }} />
       <p className="muted small-text">Think of a moment today or this week to use it, or try it out loud.</p>
       <div className="row-actions">
         <button className="small" disabled={busy} onClick={() => answer("good")} title="It comes back later each time">

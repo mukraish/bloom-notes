@@ -48,6 +48,8 @@ export interface Seed {
   priority?: "high" | "low" | null;
   /** Bring it back to Today on this date (YYYY-MM-DD). */
   remind?: string | null;
+  /** "day", "weekday", "week" or "month": comes round again after it's dealt with. */
+  remind_every?: string | null;
   /** Something to keep practicing: its points come back on Today, spaced out. */
   practice?: boolean;
   /** On Cuttings. */
@@ -125,6 +127,100 @@ export interface Sprout {
   text: string;
   done: boolean;
   due?: string | null;
+  /** When it was ticked (YYYY-MM-DD), for done sprouts. */
+  done_on?: string | null;
+}
+
+/** A connection on a note: a vine (you made it, or a [[link]]), or a guess. */
+export interface VineLink {
+  id: string;
+  title: string;
+  bed?: string | null;
+  hard: boolean;
+  source: "you" | "link" | "gardener";
+  kind: string;
+  why: string[];
+  effects?: string;
+}
+
+export interface VineEnd {
+  id: string;
+  title: string;
+  bed?: string | null;
+}
+
+/** A connection on the Vines page. */
+export interface VineRow {
+  a: VineEnd;
+  b: VineEnd;
+  source: "you" | "link" | "gardener";
+  kind: string;
+  why: string;
+  effects: string;
+  because: string[];
+}
+
+export interface VinesPage {
+  vines: VineRow[];
+  suggested: VineRow[];
+  kinds: string[];
+}
+
+export type IdeaKind = "idea" | "change" | "product" | "practice" | "ahead";
+
+export interface Idea {
+  id: number;
+  kind: IdeaKind;
+  title: string;
+  why: string;
+  step: string;
+  sources: { id: string; title: string }[];
+  about: string;
+  at: string;
+  state: "new" | "kept" | "dismissed";
+  seed_id?: string | null;
+}
+
+/** Something that came out of a meeting. */
+export interface ListenItem {
+  id: number;
+  kind: "todo" | "decision" | "question" | "point";
+  text: string;
+  /** "me", a name, or "" when it isn't clear. */
+  who: string;
+  due?: string | null;
+  state: "new" | "added" | "dismissed";
+}
+
+export interface ListenStatus {
+  seed_id: string;
+  title: string;
+  started: string;
+  state: "starting" | "on" | "finishing" | "waiting";
+  message: string;
+  call: boolean;
+  words: number;
+  last: string;
+  items: ListenItem[];
+}
+
+export interface ListenOutcome {
+  id: number;
+  seed_id: string;
+  title: string;
+  at: string;
+  minutes: number;
+  told_apart: boolean;
+  summary: string;
+  items: ListenItem[];
+}
+
+export interface ListenSettings {
+  on: boolean;
+  prompt: "ask" | "always" | "never";
+  call_audio: boolean;
+  service: "local" | "openai" | "compatible";
+  model: string;
 }
 
 export interface Vine {
@@ -168,9 +264,44 @@ export interface Farmer {
   aliases?: string[];
   /** System (email, slack, jira, github…) -> handle. */
   handles?: Record<string, string>;
+  /** Job title. */
   role?: string | null;
+  company?: string | null;
+  department?: string | null;
+  /** Who they report to, by name. */
+  manager?: string | null;
+  duties?: string | null;
+  products?: string[];
+  ask_about?: string[];
+  location?: string | null;
   notes?: string | null;
   pinned?: boolean;
+}
+
+/** One person as a directory describes them. */
+export interface DirectoryEntry {
+  name: string;
+  email: string;
+  title: string;
+  company: string;
+  department: string;
+  manager: string;
+  duties: string;
+  products: string[];
+  location: string;
+  slack: string;
+  farmer?: string | null;
+}
+
+export interface DirectoryRow {
+  entry: DirectoryEntry;
+  known_as?: string | null;
+  changes: { field: string; from: string; to: string }[];
+}
+
+export interface Asked {
+  farmer: Farmer;
+  why: string[];
 }
 
 export interface FarmerSummary {
@@ -191,6 +322,8 @@ export interface FarmerPage {
   seeds: SeedSummary[];
   todos: Sprout[];
   themes: [string, number][];
+  manager?: [string, string] | null;
+  reports?: [string, string][];
 }
 
 export interface ThemeSummary {
@@ -426,23 +559,51 @@ export interface Workflows {
   recent: SeedSummary[];
 }
 
-export type NoteTool = "questions" | "explain" | "expand" | "gaps" | "value" | "flowchart" | "recap";
+export type NoteTool = "questions" | "explain" | "expand" | "gaps" | "value" | "flowchart" | "recap" | "talking" | "followups";
+
+/** What kind of note is open, which decides what's suggested for it. */
+export interface NoteContext {
+  kind: "one-on-one" | "meeting" | "project" | "note";
+  /** For a 1:1: [Farmers id, name]. */
+  person?: [string, string] | null;
+}
 
 export interface ToolResult {
   title: string;
   markdown: string;
   insertable: boolean;
+  /** "What's missing": questions to answer, filled into the note in the right places. */
+  questions?: GapQuestion[];
+}
+
+export interface GapQuestion {
+  /** owner, due, next_step, success, decision, risks, cost, affected, or other. */
+  field: string;
+  /** How it's written in the note: "Owner", "Success measure". */
+  label: string;
+  question: string;
+  kind: "person" | "date" | "todo" | "text";
+  /** A likely answer from the note ("" if none). */
+  suggestion: string;
 }
 
 export interface Almanac {
+  /** Transcribing meetings. */
+  listen?: ListenSettings;
   persona: Persona;
   strategy: Strategy;
   auto_daily_report: boolean;
   auto_weekly_report: boolean;
   /** Keep field and bed summaries current on their own. */
   auto_summaries?: boolean;
+  /** The Gardener's daily prompts, timed by the rhythm it learns. */
+  rhythm?: RhythmSettings;
+  automations?: Record<string, AutoSetting>;
   garden_path: string;
   ollama_url: string;
+  /** Who the Gardener writes with; embeddings always stay in Ollama. */
+  provider?: Provider;
+  cloud?: CloudSettings;
   chat_model: string;
   embed_model: string;
   /** A model per kind of task; empty means `chat_model`. */
@@ -459,6 +620,8 @@ export interface Almanac {
   confluence_base_url: string;
   slack_style_bold: boolean;
   quick_capture_shortcut: string;
+  /** Light, dark, or match the system. */
+  theme?: "system" | "light" | "dark";
 }
 
 export interface RootStatus {
@@ -475,6 +638,23 @@ export interface GardenerStatus {
   sync_state: "idle" | "syncing" | "error" | "disabled";
   sync_message: string;
   last_sync?: string | null;
+}
+
+export type Provider = "ollama" | "anthropic" | "openai" | "compatible";
+export interface CloudModels {
+  model: string;
+  /** For quick jobs and organizing; empty means `model`. */
+  quick: string;
+}
+export interface CloudSettings {
+  anthropic: CloudModels;
+  openai: CloudModels;
+  compatible: CloudModels;
+  compatible_url: string;
+}
+export interface CloudModel {
+  id: string;
+  name: string;
 }
 
 export interface OllamaCheck {
@@ -499,6 +679,8 @@ export interface PlantLink {
   kind?: string | null;
   why?: string | null;
   manual: boolean;
+  /** For a tie the Gardener found: what the two notes have in common. */
+  because?: string | null;
 }
 
 /** What you've said about how two notes connect. */
@@ -507,6 +689,8 @@ export interface Connection {
   b: string;
   kind: string;
   why: string;
+  /** What changes downstream if one of them does. */
+  effects?: string;
   manual: boolean;
   hidden: boolean;
   updated?: string;
@@ -583,6 +767,8 @@ export interface BedSummary {
   title: string;
   /** Markdown. */
   text: string;
+  /** The same, told for one kind of reader. */
+  views?: { reader: string; label: string; text: string }[];
   generated?: string | null;
   stale: boolean;
   seeds: number;
@@ -662,6 +848,10 @@ export interface GardenViewData {
   capacity: number;
   /** Past capacity: the quietest seeds to mulch first. */
   mulch_suggestions: string[];
+  /** The strategy's fields: where each sits and how many beds it holds. */
+  fields?: { slug: string; title: string; place: string; limit: number | null; rests: boolean }[];
+  /** Seeds in resting fields (Parked, Archive), which don't crowd the farm. */
+  resting?: number;
 }
 
 // ------------------------------------------------------------ Keep
@@ -708,6 +898,15 @@ export interface KeepPatch {
   practice?: boolean;
 }
 
+/** What an Obsidian import brought in. */
+export interface ImportReport {
+  source: string;
+  imported: number;
+  skipped: number;
+  attachments: number;
+  folders: string[];
+}
+
 export interface LinkPreview {
   url: string;
   kind: "video" | "page";
@@ -715,4 +914,226 @@ export interface LinkPreview {
   description: string | null;
   image: string | null;
   site: string;
+}
+
+/** One seed as the recap counts it (see `recap.rs`). */
+export interface RecapSeed {
+  /** Local "YYYY-MM-DDTHH". */
+  created: string;
+  title: string;
+  bed?: string | null;
+  words: number;
+  chars: number;
+  sprouts: number;
+  people: string[];
+  jira: number;
+  confluence: number;
+  dates: number;
+  links: number;
+  note_links: number;
+  images: number;
+  diagrams: number;
+  charts: number;
+  meeting: boolean;
+  tags: string[];
+  named_by_gardener: boolean;
+  related_found: number;
+  sprouts_suggested: number;
+  composted: boolean;
+  harvest: boolean;
+  practice: boolean;
+}
+
+export interface RecapData {
+  seeds: RecapSeed[];
+  blooms: string[];
+  open_sprouts: number;
+  activity: { day: string; visits: number; searches: number; active_mins: number }[];
+  work: { day: string; kind: string; amount: number }[];
+  summaries: string[];
+  connections: { name: string; connected: boolean; hint: string }[];
+  gardener: string;
+}
+
+export interface RhythmSettings {
+  morning_brief: boolean;
+  wrapup: boolean;
+  meeting_nudge: boolean;
+  /** "HH:MM", or empty for "when the Gardener has learned". */
+  morning_at: string;
+  wrapup_at: string;
+}
+
+/** What the Gardener has learned about when you write. */
+export interface Rhythm {
+  enough: boolean;
+  days_seen: number;
+  start: string;
+  end: string;
+  workdays: number[];
+  hours: number[];
+  during_meetings: number;
+  after_meetings: number;
+  lunch: number;
+  habits: string[];
+}
+
+export interface PromptPlan {
+  /** Minutes after midnight. */
+  at: number;
+  moved: boolean;
+  paused: boolean;
+}
+
+export interface RhythmInfo {
+  rhythm: Rhythm;
+  morning: PromptPlan;
+  wrapup: PromptPlan;
+}
+
+export type DayNote = SeedSummary & { new: boolean };
+
+export interface DayMeeting {
+  event: CalendarEvent;
+  seed_id?: string | null;
+}
+
+export interface DayReview {
+  day: string;
+  notes: DayNote[];
+  bloomed: Sprout[];
+  meetings: DayMeeting[];
+  due: Sprout[];
+  suggested: Sprout[];
+  wrapup_id?: string | null;
+  tomorrow: string;
+}
+
+export interface DayBrief {
+  today: string;
+  last_day?: string | null;
+  last_notes: DayNote[];
+  week_notes: DayNote[];
+  focus: Sprout[];
+  focus_from?: string | null;
+  meetings: DayMeeting[];
+  due: Sprout[];
+  upcoming: Sprout[];
+  reminders: SeedSummary[];
+  upcoming_reminders: SeedSummary[];
+}
+
+export interface AutoSetting {
+  on: boolean;
+  /** "HH:MM"; empty is the default (for learned ones, the Gardener's choice). */
+  at: string;
+  /** 1 = Monday … 7 = Sunday. */
+  days: number[];
+  every: number;
+  weekday: number;
+  monthday: number;
+  amount: number;
+  /** A report you added: its kind, scope and how often. */
+  report?: string;
+  scope?: Scope;
+  when?: "daily" | "weekly" | "monthly";
+}
+
+export interface Automation {
+  id: string;
+  group: "garden" | "day" | "nudges" | "reports";
+  icon: string;
+  name: string;
+  blurb: string;
+  when: "every" | "daily" | "weekly" | "monthly" | "learned" | "live";
+  setting: AutoSetting;
+  amount_label?: string | null;
+  last_run?: string | null;
+  needs?: string | null;
+  custom: boolean;
+  can_run: boolean;
+}
+
+/** Recall: something another note said about who or what you just wrote about. */
+export interface RecallCard {
+  seed_id: string;
+  title: string;
+  when: string;
+  text: string;
+  about: string;
+}
+
+/** What a conversation with the Gardener is about. */
+export type About = { kind: "note"; id: string } | { kind: "all" } | { kind: "bed"; id: string } | { kind: "theme"; id: string } | { kind: "farmer"; id: string };
+
+export interface ConvoSource {
+  id: string;
+  title: string;
+  bed?: string | null;
+  updated: string;
+}
+
+export interface Turn {
+  role: "you" | "gardener";
+  text: string;
+  at: string;
+  sources?: ConvoSource[];
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  about: About;
+  about_label: string;
+  created: string;
+  updated: string;
+  pinned: boolean;
+  turns: Turn[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  about: About;
+  about_label: string;
+  updated: string;
+  pinned: boolean;
+  turns: number;
+  last: string;
+}
+
+/** 📬 From the Gardener: everything waiting for a yes or no. */
+export interface GardenerResult {
+  id: number;
+  automation: string;
+  title: string;
+  body: string;
+  open: { kind: string; id?: string } | null;
+  at: string;
+}
+
+export interface Weed {
+  key: string;
+  kind: "empty" | "thin" | "duplicate" | "quiet" | "unlinked";
+  seed_id: string;
+  title: string;
+  other_id: string | null;
+  other_title: string | null;
+  why: string;
+  updated: string;
+}
+
+export interface SuggestedTodo {
+  seed_id: string;
+  title: string;
+  index: number;
+  text: string;
+  due: string | null;
+}
+
+export interface Inbox {
+  results: GardenerResult[];
+  weeds: Weed[];
+  todos: SuggestedTodo[];
+  count: number;
 }

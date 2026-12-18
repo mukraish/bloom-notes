@@ -18,6 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const HARVEST_PLOT: &str = "harvests";
+/// Every 1:1 lives in one bed, apart from your strategy's fields: they're
+/// conversations, not projects, so organizing and the farm leave them be.
+pub const ONE_ON_ONE_PLOT: &str = "one-on-ones";
+pub const ONE_ON_ONE_BED: &str = "one-on-ones";
 
 pub struct Garden {
     pub root: PathBuf,
@@ -208,6 +212,8 @@ struct FrontMatter<'a> {
     priority: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remind: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remind_every: &'a Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     practice: &'a bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -243,6 +249,7 @@ pub fn render(seed: &Seed) -> Result<String> {
         mulched: &seed.mulched,
         priority: &seed.priority,
         remind: &seed.remind,
+        remind_every: &seed.remind_every,
         practice: &seed.practice,
         kept: &seed.kept,
         color: &seed.color,

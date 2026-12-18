@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Where a report looks: everything, one bed, one theme or one person.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "lowercase", tag = "kind", content = "id")]
 pub enum Scope {
     #[default]
@@ -60,7 +60,7 @@ fn scope_label(app: &App, scope: &Scope) -> String {
 }
 
 /// The seeds a report reads: in scope, edited within `days`, newest first.
-fn gather(app: &App, scope: &Scope, days: i64) -> Result<Vec<Seed>> {
+pub(crate) fn gather(app: &App, scope: &Scope, days: i64) -> Result<Vec<Seed>> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
     let all: Vec<Seed> = app.live_seeds();
     let ids: Option<Vec<String>> = match scope {
@@ -500,18 +500,112 @@ pub struct ToolResult {
     pub markdown: String,
     /// Whether it makes sense to add it to the note.
     pub insertable: bool,
+    /// "What's missing" asks rather than tells: answer these and they're
+    /// filled into the note in the right places.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<GapQuestion>,
+}
+
+/// One thing the note is missing, as a question to answer.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct GapQuestion {
+    /// owner, due, success, decision, risks, cost, affected, next_step, or other.
+    pub field: String,
+    /// How it's written in the note: "Owner", "Success measure".
+    pub label: String,
+    pub question: String,
+    /// person, date, todo or text: what kind of answer it takes.
+    pub kind: String,
+    /// A likely answer from the note, to accept or change ("" if none).
+    pub suggestion: String,
+}
+
+const GAP_FIELDS: [(&str, &str, &str, &str); 13] = [
+    ("their_asks", "They asked", "What did they ask of you?", "todo"),
+    ("my_asks", "I asked", "What did you ask of them?", "text"),
+    ("feedback", "Feedback", "Any feedback, either way?", "text"),
+    ("blockers", "Blockers", "Is anything in their way?", "text"),
+    ("check_next", "Check next time", "What should you check on next time?", "text"),
+    ("owner", "Owner", "Who owns this?", "person"),
+    ("due", "Due", "When is it due?", "date"),
+    ("next_step", "Next step", "What happens next?", "todo"),
+    ("success", "Success measure", "How will you know it worked?", "text"),
+    ("decision", "Decision", "What was decided, and why?", "text"),
+    ("risks", "Risks", "What could go wrong?", "text"),
+    ("cost", "Cost or savings", "What does it cost or save?", "text"),
+    ("affected", "Who's affected", "Who does this affect?", "text"),
+];
+
+/// Which questions fit a kind of note: a 1:1 is a conversation, not a project,
+/// so it's asked about asks, feedback and blockers, never value or a next action.
+fn gap_fields_for(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "one-on-one" => &["their_asks", "my_asks", "check_next", "feedback", "blockers", "decision"],
+        "meeting" => &["decision", "owner", "next_step", "due", "affected", "risks"],
+        _ => &["owner", "due", "next_step", "success", "decision", "risks", "cost", "affected"],
+    }
+}
+
+/// Questions for what a note is missing: the model's picks (field + a
+/// suggested answer), less what the note already has, plus the sections
+/// the author's other notes in this bed usually have.
+fn gap_questions(picked: &[(String, String, String)], usual_missing: &[String], seed: &Seed) -> Vec<GapQuestion> {
+    let have = sections(&seed.body);
+    let has = |label: &str| have.iter().any(|h| h == &label.to_lowercase() || (label == "Due" && h == "due date"));
+    let mut out: Vec<GapQuestion> = vec![];
+    for (field, question, suggestion) in picked {
+        let Some((f, label, q, kind)) = GAP_FIELDS.iter().find(|(f, ..)| f == field) else { continue };
+        if has(label) || out.iter().any(|o| o.field == *f) {
+            continue;
+        }
+        // An owner already in the note's front line, a date in a usable form.
+        let mut suggestion = suggestion.trim().trim_start_matches('@').to_string();
+        if *kind == "date" && chrono::NaiveDate::parse_from_str(&suggestion, "%Y-%m-%d").is_err() {
+            suggestion.clear();
+        }
+        let question = if question.trim().is_empty() || question.len() > 90 { q.to_string() } else { question.trim().to_string() };
+        out.push(GapQuestion { field: f.to_string(), label: label.to_string(), question, kind: kind.to_string(), suggestion });
+    }
+    for m in usual_missing {
+        let words = m.trim().replace('-', " ");
+        let mut cs = words.chars();
+        let label = cs.next().map(|c| c.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default();
+        if out.iter().any(|o| o.label.eq_ignore_ascii_case(&label)) || has(&label) {
+            continue;
+        }
+        out.push(GapQuestion { field: "other".into(), label: label.clone(), question: format!("{label}? (your other notes here usually have it)"), kind: "text".into(), suggestion: String::new() });
+    }
+    out.truncate(8);
+    out
+}
+
+fn gaps_markdown(qs: &[GapQuestion]) -> String {
+    if qs.is_empty() {
+        return "Nothing obvious is missing.".into();
+    }
+    qs.iter().map(|q| format!("- **{}:** {}", q.label, if q.suggestion.is_empty() { "?" } else { &q.suggestion })).collect::<Vec<_>>().join("\n")
 }
 
 /// One tool on one note. `focus` is selected text, if any.
 pub async fn note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>) -> Result<ToolResult> {
+    let result = run_note_tool(app, seed_id, tool, focus).await?;
+    app.index.lock().unwrap_or_else(|p| p.into_inner()).log_work("tool", 1.0)?;
+    Ok(result)
+}
+
+async fn run_note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>) -> Result<ToolResult> {
+    if tool == "talking" || tool == "followups" {
+        return crate::prep::prep(app, seed_id, tool).await;
+    }
     let seed = app.load(seed_id)?;
+    let kind = crate::prep::context(app, &seed).kind;
     // Deterministic first: what your other notes in this bed usually have.
     let usual = usual_sections(app, &seed)?;
     if !check(app).await.ok {
         if tool == "gaps" {
-            return Ok(gaps_by_hand(&usual, &seed));
+            return Ok(gaps_by_hand(&usual, &seed, &kind));
         }
-        crate::bail!("This needs the Gardener: start Ollama and try again.");
+        crate::bail!("This needs the Gardener: set up the Gardener in the Almanac and try again.");
     }
     let a = app.almanac();
     let body: String = seed.body.chars().take(6000).collect();
@@ -578,6 +672,85 @@ pub async fn note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>
         _ => crate::bail!("Unknown tool."),
     };
     let prompt = format!("Today is {}. A note titled “{}”:\n<<<\n{body}\n>>>\n{focus_line}\n{ask}", chrono::Local::now().format("%Y-%m-%d"), seed.title);
+    if tool == "gaps" {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "missing": { "type": "array", "items": { "type": "object", "properties": {
+                "field": { "type": "string", "enum": gap_fields_for(&kind) },
+                "question": { "type": "string" },
+                "suggestion": { "type": "string" } },
+                "required": ["field", "question", "suggestion"] } } },
+            "required": ["missing"]
+        });
+        let ask = format!(
+            "This note is {}. Which of these would you expect to find in it that it doesn't clearly say yet: {}? \
+             For each that's missing (at most 6), give: field; question: a short question to the author, under 10 words; \
+             suggestion: a likely answer taken from the note if it hints at one (a person's name; a date as YYYY-MM-DD; others: under 15 words), else \"\".",
+            match kind.as_str() {
+                "one-on-one" => "a 1:1 conversation (not a project: don't ask about value, cost or success measures)",
+                "meeting" => "a meeting note",
+                _ => "a work note",
+            },
+            gap_fields_for(&kind).join(", ")
+        );
+        let prompt = format!("Today is {}. A note titled “{}”:\n<<<\n{body}\n>>>\n{focus_line}\n{ask}", chrono::Local::now().format("%Y-%m-%d"), seed.title);
+        let v = ollama(app).chat_json(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt, schema).await?;
+        let picked: Vec<(String, String, String)> = v["missing"]
+            .as_array()
+            .map(|xs| xs.iter().map(|x| (x["field"].as_str().unwrap_or("").to_string(), x["question"].as_str().unwrap_or("").to_string(), x["suggestion"].as_str().unwrap_or("").to_string())).collect())
+            .unwrap_or_default();
+        let qs = gap_questions(&picked, &missing_sections(&usual, &seed), &seed);
+        return Ok(ToolResult { title: title.into(), markdown: gaps_markdown(&qs), insertable: false, questions: qs });
+    }
+    if tool == "questions" {
+        // Questions you answer in place; each answer goes into the note under a short label.
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "questions": { "type": "array", "items": { "type": "object", "properties": {
+                "question": { "type": "string" },
+                "label": { "type": "string" },
+                "suggestion": { "type": "string" } },
+                "required": ["question", "label", "suggestion"] } } },
+            "required": ["questions"]
+        });
+        let ask = format!(
+            "This note is {}. List 3 to 6 specific questions the author should answer to make it complete: vague items, missing numbers, \
+             decisions or details someone reading it later would need. Skip anything the note already answers. For each give: \
+             question: under 12 words; label: 1 to 3 words naming what the answer is (\"Rollback plan\", \"Budget\"); \
+             suggestion: a likely answer from the note if it hints at one (under 15 words), else \"\".",
+            match kind.as_str() {
+                "one-on-one" => "a 1:1 conversation (not a project: don't ask about value, cost or success measures)",
+                "meeting" => "a meeting note",
+                _ => "a work note",
+            }
+        );
+        let prompt = format!("Today is {}. A note titled “{}”:\n<<<\n{body}\n>>>\n{focus_line}\n{ask}", chrono::Local::now().format("%Y-%m-%d"), seed.title);
+        let v = ollama(app).chat_json(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt, schema).await?;
+        let qs: Vec<GapQuestion> = v["questions"]
+            .as_array()
+            .map(|xs| {
+                xs.iter()
+                    .filter_map(|x| {
+                        let question = x["question"].as_str()?.trim().to_string();
+                        let label = x["label"].as_str().unwrap_or("").trim().trim_end_matches(':').to_string();
+                        (!question.is_empty()).then(|| GapQuestion {
+                            field: "detail".into(),
+                            label: if label.is_empty() { "Detail".into() } else { label },
+                            question,
+                            kind: "text".into(),
+                            suggestion: x["suggestion"].as_str().unwrap_or("").trim().to_string(),
+                        })
+                    })
+                    .take(6)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if qs.is_empty() {
+            crate::bail!("The Gardener has no questions: this note looks complete.");
+        }
+        let md = qs.iter().map(|q| format!("- [ ] {}", q.question)).collect::<Vec<_>>().join("\n");
+        return Ok(ToolResult { title: title.into(), markdown: format!("**Questions to answer**\n{md}"), insertable: true, questions: qs });
+    }
     let mut md = if tool == "flowchart" {
         // The model gives the steps and how they connect; the diagram is built
         // here, so it's always valid and always drawn.
@@ -610,7 +783,7 @@ pub async fn note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>
             md = format!("{md}\n\n_Your other notes in this bed usually have: {}._", missing.join(", "));
         }
     }
-    Ok(ToolResult { title: title.into(), markdown: md, insertable })
+    Ok(ToolResult { title: title.into(), markdown: md, insertable, questions: vec![] })
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -638,11 +811,19 @@ struct FlowEdge {
 fn mermaid_flow(nodes: &[FlowNode], edges: &[FlowEdge]) -> String {
     let clean = |s: &str| s.replace(['"', '`'], "'").replace(['[', ']', '{', '}', '|', '<', '>'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
     let mut ids: Vec<(String, String)> = vec![]; // (model id, our id)
-    let mut out = vec!["flowchart TD".to_string()];
-    for (i, n) in nodes.iter().take(14).enumerate() {
-        let id = format!("n{i}");
+    let mut shapes: Vec<(String, String)> = vec![]; // (our id, its lines)
+    let mut seen: HashMap<String, String> = HashMap::new(); // label → our id
+    for n in nodes.iter().take(14) {
         let label = clean(&n.label);
         let label = if label.is_empty() { clean(&n.id) } else { label };
+        // The same step twice is one step: point both ids at it.
+        let key = label.to_lowercase();
+        if let Some(existing) = seen.get(&key) {
+            ids.push((n.id.trim().to_string(), existing.clone()));
+            continue;
+        }
+        let id = format!("n{}", shapes.len());
+        seen.insert(key, id.clone());
         let shape = match n.kind.as_str() {
             "start" | "end" => format!("{id}([\"{label}\"])"),
             "decision" => format!("{id}{{\"{label}\"}}"),
@@ -650,7 +831,6 @@ fn mermaid_flow(nodes: &[FlowNode], edges: &[FlowEdge]) -> String {
             "problem" => format!("{id}[\"⚠️ {label}\"]"),
             _ => format!("{id}[\"{label}\"]"),
         };
-        out.push(format!("    {shape}"));
         let class = match n.kind.as_str() {
             "start" => "start",
             "end" => "finish",
@@ -659,27 +839,38 @@ fn mermaid_flow(nodes: &[FlowNode], edges: &[FlowEdge]) -> String {
             "problem" => "problem",
             _ => "step",
         };
-        out.push(format!("    class {id} {class}"));
+        shapes.push((id.clone(), format!("    {shape}\n    class {id} {class}")));
         ids.push((n.id.trim().to_string(), id));
     }
     let find = |x: &str| ids.iter().find(|(m, _)| m.eq_ignore_ascii_case(x.trim())).map(|(_, o)| o.clone());
-    let mut drawn = 0;
+    let mut arrows: Vec<String> = vec![];
+    let mut pairs: Vec<(String, String)> = vec![];
     for e in edges {
         let (Some(a), Some(b)) = (find(&e.from), find(&e.to)) else { continue };
-        if a == b {
+        if a == b || pairs.contains(&(a.clone(), b.clone())) {
             continue;
         }
         let label = e.label.as_deref().map(clean).filter(|l| !l.is_empty());
-        out.push(match label {
+        arrows.push(match label {
             Some(l) => format!("    {a} -->|{l}| {b}"),
             None => format!("    {a} --> {b}"),
         });
-        drawn += 1;
+        pairs.push((a, b));
     }
-    if drawn == 0 {
-        for w in ids.windows(2) {
-            out.push(format!("    {} --> {}", w[0].1, w[1].1));
+    let mut out = vec!["flowchart TD".to_string()];
+    if arrows.is_empty() {
+        out.extend(shapes.iter().map(|(_, lines)| lines.clone()));
+        for w in shapes.windows(2) {
+            out.push(format!("    {} --> {}", w[0].0, w[1].0));
         }
+    } else {
+        // A step nothing leads to or from is left out: it isn't part of the flow.
+        for (id, lines) in &shapes {
+            if pairs.iter().any(|(a, b)| a == id || b == id) {
+                out.push(lines.clone());
+            }
+        }
+        out.extend(arrows);
     }
     out.push("    classDef start fill:#e3efe4,stroke:#3f7d4e,color:#1f3d27".into());
     out.push("    classDef finish fill:#3f7d4e,stroke:#2f6b3d,color:#ffffff".into());
@@ -725,14 +916,11 @@ fn missing_sections(usual: &[String], seed: &Seed) -> Vec<String> {
     usual.iter().filter(|u| !have.contains(u)).cloned().collect()
 }
 
-fn gaps_by_hand(usual: &[String], seed: &Seed) -> ToolResult {
-    let missing = missing_sections(usual, seed);
-    let md = if missing.is_empty() {
-        "Nothing obvious is missing compared with your other notes in this bed.".to_string()
-    } else {
-        missing.iter().map(|m| format!("**{}**\n- ", text::titleize(&text::slugify(m)).replace('-', " "))).collect::<Vec<_>>().join("\n\n")
-    };
-    ToolResult { title: "What your notes here usually have".into(), markdown: md, insertable: !missing.is_empty() }
+fn gaps_by_hand(usual: &[String], seed: &Seed, kind: &str) -> ToolResult {
+    // Without the Gardener: the basics for this kind of note, and what this bed's notes usually have.
+    let basics: Vec<(String, String, String)> = gap_fields_for(kind).iter().take(3).map(|f| (f.to_string(), String::new(), String::new())).collect();
+    let qs = gap_questions(&basics, &missing_sections(usual, seed), seed);
+    ToolResult { title: "What's missing".into(), markdown: gaps_markdown(&qs), insertable: false, questions: qs }
 }
 
 // ------------------------------------------------------------ suggestions
@@ -869,6 +1057,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_pieces_become_questions() {
+        let mut seed = Seed::default();
+        seed.body = "Plan the cutover.\n\n**Owner:** [@Tom Becker](person:Tom Becker)\n".into();
+        let picked = vec![
+            ("owner".to_string(), "Who owns it?".to_string(), "Tom".to_string()),
+            ("due".to_string(), "When?".to_string(), "next Friday".to_string()),
+            ("risks".to_string(), "".to_string(), "Data loss during cutover".to_string()),
+            ("nonsense".to_string(), "?".to_string(), "".to_string()),
+        ];
+        let qs = gap_questions(&picked, &["rollback plan".to_string()], &seed);
+        let fields: Vec<&str> = qs.iter().map(|q| q.field.as_str()).collect();
+        // the owner is already there; the field we don't know is dropped
+        assert_eq!(fields, vec!["due", "risks", "other"], "{qs:?}");
+        // a date that isn't one is no suggestion
+        assert_eq!(qs[0].kind, "date");
+        assert_eq!(qs[0].suggestion, "");
+        assert_eq!(qs[1].question, "What could go wrong?");
+        assert_eq!(qs[2].label, "Rollback plan");
+    }
+
+    #[test]
     fn flowcharts_are_always_drawable() {
         let n = |id: &str, label: &str, kind: &str| FlowNode { id: id.into(), label: label.into(), kind: kind.into() };
         let nodes = vec![n("a", "Paged 6 times", "problem"), n("b", "Can we auto-restart \"cache\"?", "decision"), n("c", "Auto-restart", "step"), n("d", "New rotation", "end")];
@@ -881,6 +1090,13 @@ mod tests {
         // no edges: a chain
         let chain = mermaid_flow(&nodes[..3], &[]);
         assert!(chain.contains("n0 --> n1") && chain.contains("n1 --> n2"));
+        // the same step twice is one box; a step that connects to nothing is left out
+        let nodes = vec![n("a", "Review renewal", "step"), n("b", "Finance blocked", "problem"), n("c", "Review renewal", "decision"), n("d", "Lonely", "step")];
+        let edges = vec![FlowEdge { from: "a".into(), to: "b".into(), label: None }, FlowEdge { from: "b".into(), to: "c".into(), label: None }];
+        let m = mermaid_flow(&nodes, &edges);
+        assert_eq!(m.matches("Review renewal").count(), 1, "{m}");
+        assert!(!m.contains("Lonely"), "{m}");
+        assert!(m.contains("n0 --> n1") && m.contains("n1 --> n0"), "{m}");
     }
 
     #[test]

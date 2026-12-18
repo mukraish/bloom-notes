@@ -8,10 +8,20 @@ export type View =
   | { kind: "bed"; plot: string; bed: string }
   | { kind: "field"; plot: string }
   | { kind: "sprouts" }
+  | { kind: "bloomed" }
+  | { kind: "recap" }
+  | { kind: "morning" }
+  | { kind: "wrapup" }
+  | { kind: "guide"; topic?: string }
   | { kind: "garden" }
   | { kind: "insights" }
+  | { kind: "ask"; id?: string }
   | { kind: "scratchpad" }
   | { kind: "review" }
+  | { kind: "inbox" }
+  | { kind: "vines" }
+  | { kind: "ideas" }
+  | { kind: "talking" }
   | { kind: "thorns" }
   | { kind: "workflows" }
   | { kind: "practice" }
@@ -36,25 +46,36 @@ interface Props {
   onAlmanac: () => void;
   organize?: OrganizeJob | null;
   practiceCount?: number;
+  /** Suggestions waiting in From the Gardener. */
+  inboxCount?: number;
 }
+
+/** Where every 1:1 lives (see garden.rs). */
+export const ONE_ON_ONE_PLOT = "one-on-ones";
+export const ONE_ON_ONE_BED = "one-on-ones";
 
 /** Sidebar links, grouped: your work (recaps, views of it), then people & lists. */
 const NAV = {
   today: { icon: "☀️", label: "Today" },
+  inbox: { icon: "📬", label: "From the Gardener" },
   review: { icon: "🔦", label: "Review" },
   thorns: { icon: "🌵", label: "Thorns" },
   workflows: { icon: "🧰", label: "Workflows" },
   practice: { icon: "🪴", label: "Cuttings" },
   garden: { icon: "🌻", label: "Garden" },
   insights: { icon: "📊", label: "Insights" },
+  ask: { icon: "🌿", label: "Ask" },
   scratchpad: { icon: "📝", label: "Scratchpad" },
+  vines: { icon: "🪢", label: "Vines" },
+  ideas: { icon: "💡", label: "Ideas" },
+  talking: { icon: "🗣", label: "Talking points" },
   farmers: { icon: "🧑‍🌾", label: "Farmers" },
   themes: { icon: "🏷️", label: "Themes" },
   sprouts: { icon: "🌱", label: "Sprouts" },
 } as const;
 type NavKey = keyof typeof NAV;
-const WORK: NavKey[] = ["today", "review", "thorns", "practice", "garden", "insights"];
-const MORE: NavKey[] = ["farmers", "themes", "sprouts"];
+const WORK: NavKey[] = ["today", "inbox", "review", "thorns", "practice", "garden"];
+const MORE: NavKey[] = ["ask", "ideas", "talking", "vines", "insights", "farmers", "themes", "sprouts"];
 
 function readUses(): Record<string, number> {
   try {
@@ -101,6 +122,7 @@ export function Sidebar({
   onAlmanac,
   organize,
   practiceCount = 0,
+  inboxCount = 0,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [closed, setClosed] = useState<Record<string, boolean>>(() => JSON.parse(localStorage.getItem("bloom-nav-closed") ?? "{}"));
@@ -117,6 +139,7 @@ export function Sidebar({
   const counts: Partial<Record<NavKey, { n: number; tone?: string; title?: string }>> = {
     garden: { n: nudgeCount, tone: "attention", title: `${nudgeCount} plants need tending` },
     review: { n: threadCount, tone: "warn" },
+    inbox: { n: inboxCount, tone: "attention", title: `${inboxCount} suggestions waiting for a yes or no` },
     thorns: { n: thornCount, tone: "warn" },
     practice: { n: practiceCount, tone: "attention", title: `${practiceCount} to review` },
     sprouts: { n: sproutCount },
@@ -143,10 +166,18 @@ export function Sidebar({
   };
   const seedActive = (id: string) => view.kind === "seed" && view.id === id;
 
+  // 1:1s have one bed of their own, shown apart from your fields.
+  const oneOnOnes = tree?.plots.find((p) => p.slug === ONE_ON_ONE_PLOT)?.beds.find((b) => b.slug === ONE_ON_ONE_BED);
+  // Drafts: started (often from a template) but not saved yet, wherever they're filed.
+  const drafts = [...(tree?.seedbed ?? []), ...(tree?.plots ?? []).flatMap((p) => p.beds.flatMap((b) => b.seeds))].filter((s) => s.markers.includes("draft"));
+
   return (
     <nav className="sidebar">
       <div className="brand" data-tauri-drag-region>
-        <span className="brand-mark">🌼</span> Bloom Notes
+        {/* The window drags from the strip around it; the name itself opens the recap. */}
+        <span className="brand-name clickable" role="button" tabIndex={0} onClick={() => onNavigate({ kind: "recap" })} onKeyDown={(e) => e.key === "Enter" && onNavigate({ kind: "recap" })} title="Your garden so far">
+          <span className="brand-mark">🌼</span> Bloom Notes
+        </span>
       </div>
 
       <button className="new-seed" onClick={onNewSeed}>
@@ -171,15 +202,28 @@ export function Sidebar({
 
         <NavSection id="notes" title="Notes" collapsed={closed.notes} onToggle={toggle}>
           {render("scratchpad")}
+          {drafts.length > 0 && (
+            <Section title="Drafts" hint="Not saved yet: the Gardener leaves them alone" seeds={drafts} onTitle={() => onNavigate({ kind: "seed", id: drafts[0].id })} seedActive={seedActive} onSeed={(id) => onNavigate({ kind: "seed", id })} />
+          )}
           <Section
             title="Seedbed"
             hint="Not sorted yet"
-            seeds={tree?.seedbed ?? []}
+            seeds={(tree?.seedbed ?? []).filter((s) => !s.markers.includes("draft"))}
             onTitle={() => onNavigate({ kind: "list", which: "seedbed" })}
             seedActive={seedActive}
             onSeed={(id) => onNavigate({ kind: "seed", id })}
           />
-          {(tree?.plots ?? []).map((plot) => (
+          {oneOnOnes && (
+            <button
+              className={`nav-row bed-row one-on-ones-row ${active({ kind: "bed", plot: ONE_ON_ONE_PLOT, bed: ONE_ON_ONE_BED }) ? "active" : ""}`}
+              title="Every 1:1, kept apart from your projects"
+              onClick={() => onNavigate({ kind: "bed", plot: ONE_ON_ONE_PLOT, bed: ONE_ON_ONE_BED })}
+            >
+              <span>🤝 1:1s</span>
+              <span className="count">{oneOnOnes.seeds.length}</span>
+            </button>
+          )}
+          {(tree?.plots ?? []).filter((p) => p.slug !== ONE_ON_ONE_PLOT).map((plot) => (
             <div className="plot" key={plot.slug}>
               <div className={`plot-head ${active({ kind: "field", plot: plot.slug }) ? "active" : ""}`}>
                 <button
@@ -210,7 +254,7 @@ export function Sidebar({
           ))}
         </NavSection>
 
-        <NavSection id="more" title="People & lists" collapsed={closed.more} onToggle={toggle}>
+        <NavSection id="more" title="Insights & people" collapsed={closed.more} onToggle={toggle}>
           {ordered(MORE).map(render)}
         </NavSection>
       </div>
@@ -246,6 +290,9 @@ export function Sidebar({
         <button className="nav-row" onClick={onAlmanac}>
           <span>📖 Almanac</span>
           <kbd>{MOD},</kbd>
+        </button>
+        <button className={`nav-row ${active({ kind: "guide" }) ? "active" : ""}`} onClick={() => onNavigate({ kind: "guide" })} title="What everything is, and how a note grows">
+          <span>💡 Field Guide</span>
         </button>
       </div>
     </nav>

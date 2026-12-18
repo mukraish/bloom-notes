@@ -22,6 +22,9 @@ pub struct Connection {
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// What changes downstream if one of them does ("if the cutover slips, the March pipeline does too").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effects: String,
     /// You made it (not found by the Gardener).
     #[serde(default)]
     pub manual: bool,
@@ -33,6 +36,11 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// A vine, not a guess: you made it, or said something about it.
+    pub fn real(&self) -> bool {
+        !self.hidden && (self.manual || !self.kind.is_empty() || !self.why.is_empty() || !self.effects.is_empty())
+    }
+
     pub fn joins(&self, x: &str, y: &str) -> bool {
         (self.a == x && self.b == y) || (self.a == y && self.b == x)
     }
@@ -64,9 +72,10 @@ impl Connections {
         c.updated = crate::app::now();
         c.kind = c.kind.trim().to_string();
         c.why = c.why.trim().to_string();
+        c.effects = c.effects.trim().to_string();
         self.connection.retain(|x| !x.joins(&c.a, &c.b));
         // Nothing to remember about a Gardener root you didn't change.
-        if c.manual || c.hidden || !c.kind.is_empty() || !c.why.is_empty() {
+        if c.hidden || c.real() {
             self.connection.push(c);
         }
     }

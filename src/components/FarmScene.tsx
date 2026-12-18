@@ -8,8 +8,6 @@
 // underground only between connected seeds; click one to say why they're
 // connected.
 
-import "@fontsource/pixelify-sans/500.css";
-import "@fontsource/pixelify-sans/700.css";
 import { useEffect, useMemo, useState } from "react";
 import type { Nudge, Plant } from "../lib/types";
 import { Grid, memo } from "./pixel";
@@ -44,13 +42,24 @@ const ROOT_TOP = GRASS + 56; // roots run below them
 const INK = "#3b2410";
 const WOOD = "#c8925a";
 const WOOD_DARK = "#4a2f17";
-const FONT = "'Pixelify Sans', ui-monospace, monospace";
+const FONT = "ui-rounded, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
 
 export interface Field {
   key: string;
   title: string;
+  /** Most relevant first, in both lists. */
   beds: { key: string; title: string; plants: Plant[] }[];
+  /** Where it sits, as a compass point seen from the front: se is most
+   * relevant (forward, right), nw least (behind, left). */
+  place?: string;
+  /** Beds it holds comfortably (notes, for the Nursery); null: no limit. */
+  limit?: number | null;
+  /** Beds (or notes) in it, for the limit. */
+  size?: number;
 }
+
+/** Fields in order of relevance: the compass order, front-right first. */
+export const PLACES = ["se", "ne", "e", "s", "c", "sw", "w", "n", "nw"];
 
 interface Placed {
   plant: Plant;
