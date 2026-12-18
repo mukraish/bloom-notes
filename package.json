@@ -6,15 +6,19 @@
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "typecheck": "tsc -b",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "demo:services": "python3 demo/services.py"
   },
   "private": true,
   "type": "module",
   "dependencies": {
+    "@fontsource/pixelify-sans": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tiptap/core": "^3.35.2",
     "@tiptap/extension-bold": "^3.35.2",
+    "@tiptap/extension-code-block": "^3.35.2",
+    "@tiptap/extension-image": "^3.35.2",
     "@tiptap/extension-italic": "^3.35.2",
     "@tiptap/extension-link": "^3.35.2",
     "@tiptap/extension-list": "^3.35.2",
@@ -26,6 +30,7 @@
     "@tiptap/starter-kit": "^3.35.2",
     "@tiptap/suggestion": "^3.35.2",
     "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

@@ -1,21 +1,50 @@
-// The farm: one animated landscape where every seed is a plant.
+// The farm: one animated, pixel-art landscape where every seed is a plant.
 //
-// Flourishing seeds stand tall above ground; new ones grow underground as
-// seeds and bulbs with roots, breaking the surface as they mature. Colour
-// shows attention: brown needs you, green has been looked after recently.
-// Buds, flowers and fruit show progress (each finished sprout is a fruit).
+// The kind of plant shows how connected a seed is: a tree for a seed many
+// others relate to, a flower for a few, a single fruit on the vine for one
+// or none. Its size shows how far it has grown, its colour how well it's
+// looked after (brown needs you, green is fine), fruit its finished sprouts.
+// Each plant has a plaque saying what it is in a word or two. Roots run
+// underground only between connected seeds; click one to say why they're
+// connected.
 
-import { useMemo, useState } from "react";
+import "@fontsource/pixelify-sans/500.css";
+import "@fontsource/pixelify-sans/700.css";
+import { useEffect, useMemo, useState } from "react";
 import type { Nudge, Plant } from "../lib/types";
+import { Grid, memo } from "./pixel";
+import { bushTree, butterfly, cloud, plantSprite, sun, type Sprite } from "./pixelPlants";
+import { Critters } from "./Critters";
+
+/** A short burst of animation where something just happened to a plant. */
+export type Effect = { id: string; kind: "mulch" | "compost" | "graft" | "sun" | "harvest"; label?: string };
+
+/** The plant's health at a glance: the edge of its tilled patch (and the legend). */
+export const MOUND: Record<Plant["condition"], string> = {
+  thriving: "#62b851",
+  overgrown: "#8aa83a",
+  thirsty: "#e3b53a",
+  dormant: "#b5a78c",
+  "gone-to-seed": "#d8cdb0",
+  wilting: "#e0782b",
+  rotting: "#b23b26",
+};
 
 // ------------------------------------------------------------ layout
 
-const BASE_GROUND = 300; // y of the soil line at the base height
-const BASE_HEIGHT = 500; // smallest scene height
-const SLOT = 96; // px per plant
-const PLANT_SCALE = 1.3;
-const FIELD_PAD = 46; // px either side of a field
-const BED_GAP = 34;
+const BASE_GROUND = 262; // y of the ground line at the base height
+const BASE_HEIGHT = 450; // smallest scene height
+const SLOT: Record<Plant["form"], number> = { fruit: 132, flower: 156, tree: 260 }; // px per plant
+const FIELD_PAD = 46;
+const BED_GAP = 40;
+const GRASS = 12; // the grass edge, seen from the side
+const PLAQUE_Y = GRASS + 4; // plant plaques, set into the soil
+const ROW_Y = GRASS + 30; // a marker along each bed's row, with its name
+const ROOT_TOP = GRASS + 56; // roots run below them
+const INK = "#3b2410";
+const WOOD = "#c8925a";
+const WOOD_DARK = "#4a2f17";
+const FONT = "'Pixelify Sans', ui-monospace, monospace";
 
 export interface Field {
   key: string;
@@ -36,6 +65,32 @@ function hash(s: string) {
 }
 
 /** 0 = brown (needs attention) … 1 = green (recently looked after). */
+/** How wide a field is drawn, so fields can be packed into rows. */
+export function fieldWidth(f: Field): number {
+  let x = Math.max(150, f.title.length * 12.8 + 60);
+  f.beds.forEach((bed, bi) => {
+    if (bi > 0) x += BED_GAP;
+    x += 8 + bed.plants.reduce((n, p) => n + (SLOT[p.form] ?? SLOT.flower), 0);
+  });
+  return x + FIELD_PAD + 24;
+}
+export const SCENE_HEIGHT = BASE_HEIGHT;
+
+/** Packs fields into `rows` rows of about equal width, keeping their order. */
+export function packFields(fields: Field[], rows: number): Field[][] {
+  const total = fields.reduce((n, f) => n + fieldWidth(f), 0);
+  const target = total / rows;
+  const out: Field[][] = [[]];
+  let w = 0;
+  for (const f of fields) {
+    const fw = fieldWidth(f);
+    if (out[out.length - 1].length && w + fw / 2 > target * out.length && out.length < rows) out.push([]);
+    out[out.length - 1].push(f);
+    w += fw;
+  }
+  return out;
+}
+
 export function vitality(p: Plant): number {
   const care = Math.max(p.sunlight, p.water);
   const cap: Record<Plant["condition"], number> = {
@@ -52,225 +107,74 @@ export function vitality(p: Plant): number {
   return Math.min(cap[p.condition], Math.max(floor, care));
 }
 
-function mix(a: string, b: string, t: number) {
-  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
-  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
-  return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(",")})`;
-}
-
-const leafColor = (v: number) => (v < 0.5 ? mix("#8a5a2b", "#b39a3e", v * 2) : mix("#b39a3e", "#4fae5c", (v - 0.5) * 2));
-const stemColor = (v: number) => (v < 0.5 ? mix("#6f4a26", "#8c8a3a", v * 2) : mix("#8c8a3a", "#2f8a45", (v - 0.5) * 2));
-
 const FLOWERS = ["#f7b733", "#ef6f91", "#a487ef", "#ff8c42", "#5eb0f2", "#f45b69"];
-const FRUITS = ["#e63946", "#f4a261", "#9b5de5", "#e76f51", "#d62828"];
 
-/** Height above ground (negative = depth below) for each stage. */
-function reach(p: Plant): number {
-  const extra = Math.min(60, (p.open_sprouts + p.done_sprouts) * 8);
-  switch (p.stage) {
-    case "seed":
-      return -70;
-    case "seedling":
-      return -26;
-    case "sprouting":
-      return 34;
-    case "growing":
-      return 95 + extra;
-    case "budding":
-      return 120 + extra;
-    case "bloomed":
-      return 140 + extra;
-  }
+/** Draws a sprite's paths. */
+function Art({ s, className }: { s: Sprite | { paths: Sprite["paths"] }; className?: string }) {
+  return (
+    <g className={className}>
+      {s.paths.map((p) => (
+        <path key={p.fill} d={p.d} fill={p.fill} />
+      ))}
+    </g>
+  );
 }
+
+/** A wooden board with text: signs, plaques and tags. */
+function Board({ x, y, text, size = 11, pad = 6, bold = false, tone = WOOD }: { x: number; y: number; text: string; size?: number; pad?: number; bold?: boolean; tone?: string }) {
+  const w = Math.round(text.length * size * 0.58 + pad * 2);
+  const h = Math.round(size + pad + 2);
+  return (
+    <g transform={`translate(${Math.round(x - w / 2)} ${Math.round(y)})`}>
+      <rect width={w} height={h} fill={tone} stroke={WOOD_DARK} strokeWidth={2} />
+      <rect x={1} y={1} width={w - 2} height={2} fill="#e3b47c" />
+      <rect x={1} y={h - 3} width={w - 2} height={2} fill="#a8743f" />
+      <text x={w / 2} y={h / 2 + size * 0.36} textAnchor="middle" fontSize={size} fontWeight={bold ? 700 : 500} fill={INK} fontFamily={FONT}>
+        {text}
+      </text>
+    </g>
+  );
+}
+
+const shorten = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
 // ------------------------------------------------------------ one plant
 
-function PlantArt({ p, nudge, dim, onPick }: { p: Plant; nudge?: Nudge; dim: boolean; onPick: () => void }) {
+function PlantArt({ p, nudge, dim, suggested, rustle, onPick }: { p: Plant; nudge?: Nudge; dim: boolean; suggested: boolean; rustle: boolean; onPick: () => void }) {
   const h = hash(p.id);
   const v = vitality(p);
-  const leaf = leafColor(v);
-  const stem = stemColor(v);
-  const r = reach(p);
-  const flower = FLOWERS[hash(p.bed ?? "seedbed") % FLOWERS.length];
-  const fruit = FRUITS[h % FRUITS.length];
-  const droop = p.condition === "rotting" ? 26 : p.condition === "wilting" ? 15 : p.condition === "thirsty" ? 5 : 0;
-  const lean = ((h % 9) - 4) * 1.2;
+  const s = plantSprite(p, v);
+  const form = p.form ?? "flower";
   const delay = -((h % 4000) / 1000);
-  const above = Math.max(0, r);
-
-  // Roots: deeper and wider as the plant matures.
-  const rootDepth = r < 0 ? -r + 22 : 30 + Math.min(70, above / 2);
-  const roots = [-1, -0.4, 0.3, 1].map((d, i) => {
-    const y0 = r < 0 ? -r : 0;
-    return `M 0 ${y0} q ${d * 10} ${rootDepth * 0.4} ${d * (14 + (h >> i) % 12)} ${rootDepth}`;
-  });
-
-  const leaves: React.ReactNode[] = [];
-  if (above > 20) {
-    const pairs = Math.max(1, Math.floor(above / 30));
-    for (let i = 0; i < pairs; i++) {
-      const y = -above * ((i + 0.7) / (pairs + 0.6));
-      const s = 1 - (i / pairs) * 0.35;
-      leaves.push(
-        <g key={i} transform={`translate(0 ${y})`}>
-          <path className="farm-leaf" d={`M0 0 q ${12 * s} ${-12 * s} ${26 * s} ${-4 * s} q ${-12 * s} ${10 * s} ${-26 * s} ${4 * s}z`} fill={leaf} />
-          <path className="farm-leaf" d={`M0 -4 q ${-12 * s} ${-12 * s} ${-26 * s} ${-4 * s} q ${12 * s} ${10 * s} ${26 * s} ${4 * s}z`} fill={leaf} />
-        </g>,
-      );
-    }
-  }
-
-  // Fruit: one per finished sprout, hanging under the leaves.
-  const fruits = p.stage === "growing" || p.stage === "budding" || p.stage === "bloomed" ? Math.min(6, p.done_sprouts) : 0;
+  const patchW = form === "tree" ? 54 : form === "fruit" ? 66 : 38;
+  const wet = p.water > 0.6;
+  const above = s.top;
 
   return (
     <g className={`farm-plant ${dim ? "dim" : ""} cond-${p.condition}`} onClick={onPick} style={{ cursor: "pointer" }}>
-      {/* A generous invisible hit area covering roots and leaves. */}
-      <rect x={-34} y={-Math.max(above, 30) - 30} width={68} height={Math.max(above, 30) + rootDepth + 50} fill="transparent" />
+      {/* A generous invisible hit area. */}
+      <rect x={-Math.max(s.half, 30)} y={-above - 20} width={Math.max(s.half, 30) * 2} height={above + 20 + PLAQUE_Y + 22} fill="transparent" />
 
-      {/* Roots (always below ground). */}
-      <g className="farm-roots" stroke={mix("#7b5a3c", "#c9a36f", v)} strokeWidth={1.6} fill="none" strokeLinecap="round">
-        {roots.map((d, i) => (
-          <path key={i} d={d} style={{ animationDelay: `${delay}s` }} />
-        ))}
+      {/* Needs you: a warm glow, the only thing drawn on a plant. */}
+      {nudge && <ellipse cx={0} cy={-above / 2 + 4} rx={Math.max(s.half + 18, 40)} ry={above / 2 + 22} fill="url(#farm-need)" className="farm-need" />}
+
+      {/* The tilled patch: dark when you wrote in it lately. */}
+      <rect x={-patchW / 2} y={-3} width={patchW} height={8} fill={wet ? "#5b3a22" : "#8a5e3a"} stroke="#4a2f1b" strokeWidth={2} />
+      {[-patchW / 2 + 6, -patchW / 2 + 14, patchW / 2 - 14, patchW / 2 - 6].map((x) => (
+        <rect key={x} x={x} y={0} width={4} height={2} fill={wet ? "#47301c" : "#6f4a2c"} />
+      ))}
+
+      <g className={`${form === "tree" ? "" : "farm-sway"} ${suggested ? "farm-fading" : ""}`} style={{ animationDelay: `${delay}s` }}>
+        <g className={rustle ? "farm-rustle" : ""}>
+          <Art s={s} />
+        </g>
       </g>
 
-      {/* Underground stages: a seed or bulb. */}
-      {r < 0 && (
-        <g transform={`translate(0 ${-r})`}>
-          <ellipse rx={p.stage === "seed" ? 8 : 11} ry={p.stage === "seed" ? 5.5 : 9} fill={mix("#7a4e2a", "#c08a4e", v)} className="farm-bulb" />
-          {p.stage === "seedling" && (
-            <path className="farm-shoot" d={`M0 -8 Q 3 ${r / 2} 0 ${r - 10}`} stroke={stem} strokeWidth={2.4} fill="none" strokeLinecap="round" />
-          )}
-        </g>
-      )}
-      {p.stage === "seedling" && (
-        <g transform="translate(0 -10)">
-          <path d="M0 0 q 7 -7 12 -2 q -6 4 -12 2z" fill={leaf} />
-          <path d="M0 0 q -7 -7 -12 -2 q 6 4 12 2z" fill={leaf} />
-        </g>
-      )}
-
-      {/* Above ground: sways from its base. */}
-      {above > 0 && (
-        <g className="farm-sway" style={{ animationDelay: `${delay}s`, ["--lean" as string]: `${lean}deg` }}>
-          <g transform={`rotate(${droop})`}>
-            <path d={`M0 0 Q ${lean * 1.5} ${-above / 2} 0 ${-above}`} stroke={stem} strokeWidth={above > 80 ? 4 : 3} fill="none" strokeLinecap="round" />
-            {leaves}
-            {Array.from({ length: fruits }).map((_, i) => {
-              const y = -above * (0.25 + (i % 3) * 0.18);
-              const x = (i % 2 ? 1 : -1) * (14 + (i % 3) * 3);
-              return (
-                <g key={`f${i}`} className="farm-fruit" style={{ animationDelay: `${delay + i * 0.3}s` }}>
-                  <line x1={x * 0.6} y1={y - 8} x2={x} y2={y - 2} stroke={stem} strokeWidth={1} />
-                  <circle cx={x} cy={y + 3} r={5.5} fill={fruit} />
-                  <circle cx={x - 1.8} cy={y + 1.2} r={1.5} fill="#fff" opacity={0.55} />
-                </g>
-              );
-            })}
-            {p.stage === "budding" && (
-              <g transform={`translate(0 ${-above})`}>
-                <ellipse cy={-7} rx={6} ry={10} fill={flower} stroke={stem} strokeWidth={1.2} />
-                <path d="M -6 -2 q 6 4 12 0" stroke={leaf} strokeWidth={3} fill="none" />
-              </g>
-            )}
-            {p.stage === "bloomed" && p.condition !== "gone-to-seed" && (
-              <g transform={`translate(0 ${-above})`}>
-              <g className="farm-flower">
-                {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
-                  <ellipse key={a} cy={-11} rx={6} ry={11} fill={flower} transform={`rotate(${a})`} opacity={0.95} />
-                ))}
-                <circle r={7} fill="#f9d56e" stroke="#c98b2b" strokeWidth={1.5} />
-              </g>
-              </g>
-            )}
-            {p.condition === "gone-to-seed" && (
-              <g transform={`translate(0 ${-above - 6})`}>
-                <circle r={13} fill="#f6f3ea" opacity={0.9} />
-                {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((a) => (
-                  <line key={a} y2={-13} stroke="#d8d1bf" strokeWidth={0.8} transform={`rotate(${a})`} />
-                ))}
-                {[0, 1, 2].map((i) => (
-                  <g key={i} className="farm-fluff" style={{ animationDelay: `${delay + i * 1.6}s` }}>
-                    <line y2={-6} stroke="#d8d1bf" strokeWidth={0.8} />
-                    <circle cy={-6} r={2} fill="#fff" />
-                  </g>
-                ))}
-              </g>
-            )}
-            {p.condition === "overgrown" && (
-              <g stroke={mix("#3d7a33", "#5d9b3e", v)} strokeWidth={2} fill="none" strokeLinecap="round">
-                <path d={`M0 ${-above * 0.3} c 22 -8 30 -30 14 -40 c -10 -6 -16 6 -6 10`} />
-                <path d={`M0 ${-above * 0.55} c -24 -6 -30 -28 -14 -36 c 10 -4 14 8 4 10`} />
-              </g>
-            )}
-          </g>
-        </g>
-      )}
-
-      {/* Weeds around overgrown plants. */}
-      {p.condition === "overgrown" && (
-        <g stroke="#4a7d35" strokeWidth={1.8} fill="none" strokeLinecap="round" className="farm-weeds">
-          <path d="M -22 0 l -3 -16 M -22 0 l 4 -13 M -22 0 l 9 -9" />
-          <path d="M 24 0 l 3 -18 M 24 0 l -4 -12 M 24 0 l -9 -8" />
-        </g>
-      )}
-
-      {/* Rotting: a toadstool and falling leaves. */}
-      {p.condition === "rotting" && (
-        <g transform="translate(18 -2)">
-          <rect x={-2} y={-8} width={4} height={8} fill="#efe4cf" />
-          <path d="M -9 -7 q 9 -12 18 0 z" fill="#b84a2c" />
-          <circle cx={-3} cy={-10} r={1.3} fill="#fff" />
-          <circle cx={3} cy={-11} r={1.1} fill="#fff" />
-        </g>
-      )}
-      {(p.condition === "rotting" || p.condition === "wilting") && above > 20 && (
-        <g transform={`translate(0 ${-above * 0.7})`}>
-          {[0, 1].map((i) => (
-            <path key={i} className="farm-falling-leaf" style={{ animationDelay: `${delay + i * 2.5}s` }} d="M0 0 q 5 -5 10 -1 q -5 4 -10 1z" fill="#a4692f" />
-          ))}
-        </g>
-      )}
-
-      {/* Recently watered: a little rain. */}
-      {p.water > 0.6 && (
-        <g transform={`translate(0 ${-Math.max(above, 10) - 46})`}>
-          <g className="farm-rain">
-          <ellipse rx={18} ry={7} fill="#e9eef3" />
-          <ellipse cx={-9} cy={2} rx={10} ry={6} fill="#e9eef3" />
-          {[-8, 0, 8].map((x, i) => (
-            <line key={x} x1={x} y1={8} x2={x - 1} y2={14} stroke="#5aa9e6" strokeWidth={1.6} strokeLinecap="round" className="farm-drop" style={{ animationDelay: `${i * 0.25 + delay}s` }} />
-          ))}
-          </g>
-        </g>
-      )}
-
-      {/* Recently visited: a shimmer of sunlight. */}
-      {p.sunlight > 0.6 && (
-        <circle cy={-Math.max(above, 0) - 4} r={above > 0 ? 26 : 16} fill="url(#farm-sunlit)" className="farm-sunlit" />
-      )}
-
-      {/* Butterflies visit flowers. */}
+      {/* Butterflies visit flowers in bloom. */}
       {p.stage === "bloomed" && p.condition === "thriving" && (
-        <g>
-          <g className="farm-butterfly">
-            <animateMotion dur={`${7 + (h % 5)}s`} repeatCount="indefinite" begin={`${delay}s`} path={`M 0 ${-above - 10} c 30 -30 50 10 20 30 c -30 20 -60 -10 -40 -40 c 10 -15 25 -5 20 10 z`} />
-            <path d="M0 0 q -7 -8 -9 0 q 2 6 9 0" fill={FLOWERS[(h + 2) % FLOWERS.length]} className="wing" />
-            <path d="M0 0 q 7 -8 9 0 q -2 6 -9 0" fill={FLOWERS[(h + 2) % FLOWERS.length]} className="wing" />
-          </g>
-        </g>
-      )}
-
-      {/* A quest marker on plants that need you. */}
-      {nudge && (
-        <g transform={`translate(0 ${-Math.max(above, 0) - (p.water > 0.6 ? 80 : 44)})`}>
-          <g className="farm-quest">
-            <circle r={10} fill="#fff7e0" stroke="#d9772f" strokeWidth={2} />
-            <text y={5} textAnchor="middle" fontSize={14} fontWeight={800} fill="#d9772f">
-              !
-            </text>
-          </g>
+        <g className="farm-butterfly">
+          <animateMotion dur={`${7 + (h % 5)}s`} repeatCount="indefinite" begin={`${delay}s`} path={`M 0 ${-above - 6} c 30 -30 50 10 20 30 c -30 20 -60 -10 -40 -40 c 10 -15 25 -5 20 10 z`} />
+          <Art s={butterfly(FLOWERS[(h + 2) % FLOWERS.length])} className="wing" />
         </g>
       )}
     </g>
@@ -280,162 +184,347 @@ function PlantArt({ p, nudge, dim, onPick }: { p: Plant; nudge?: Nudge; dim: boo
 // ------------------------------------------------------------ the scene
 
 interface SceneProps {
+  /** A field's sign was clicked. */
+  onFieldPick?: (key: string) => void;
   fields: Field[];
   nudges: Map<string, Nudge>;
   highlight: string | null;
+  /** The plant being looked at: its roots light up. */
+  focus: string | null;
+  /** Plants offered for mulching. */
+  suggested: Set<string>;
+  effect: Effect | null;
+  /** Seeds resting under mulch. */
+  mulchCount: number;
+  onMulchPile: () => void;
   dimmed: (p: Plant) => boolean;
   onPick: (p: Plant, x: number, y: number) => void;
   onHover: (p: Plant | null, x: number, y: number) => void;
+  /** A root between two plants was clicked. */
+  onLinkPick?: (a: Plant, b: Plant, clientX: number, clientY: number) => void;
   /** The visible area's width / height, so the scene fills it. */
   aspect: number;
+  /** "mine": only roots you made ([[links]], saved connections), plus one
+   *  bundled root per pair of fields; "all": every root. A plant in focus
+   *  always shows all of its own. */
+  roots?: "mine" | "all";
+  /** The scene's own size, for zooming to fit. */
+  onSize?: (width: number, height: number) => void;
 }
 
-export function FarmScene({ fields, nudges, highlight, dimmed, onPick, onHover, aspect }: SceneProps) {
-  const [hoverField, setHoverField] = useState<string | null>(null);
+/** A hill's outline as pixel steps. */
+function steppedHill(width: number, base: number, amp: number, phase: number, step = 12) {
+  let d = `M0 ${base}`;
+  for (let x = 0; x <= width + step; x += step) {
+    const y = Math.round((base - amp * (0.55 + 0.45 * Math.sin(x / 140 + phase) * Math.cos(x / 330 + phase * 2))) / 4) * 4;
+    d += ` V${y} H${x + step}`;
+  }
+  return `${d} V${base + 40} H0 Z`;
+}
 
-  const { placed, fieldSpans, stakes, width, height: HEIGHT, ground: GROUND } = useMemo(() => {
+export function FarmScene({ fields, nudges, highlight, focus, suggested, effect, mulchCount, onMulchPile, dimmed, onPick, onHover, onLinkPick, onFieldPick, aspect, roots = "mine", onSize }: SceneProps) {
+  const [hoverField, setHoverField] = useState<string | null>(null);
+  const [hoverLink, setHoverLink] = useState<string | null>(null);
+  // A visiting rabbit or bird is nibbling or perching on this plant.
+  const [rustling, setRustling] = useState<string | null>(null);
+
+  const { placed, fieldSpans, stakes, pile, width, height: HEIGHT, ground: GROUND } = useMemo(() => {
     const placed: Placed[] = [];
     const fieldSpans: { key: string; title: string; x0: number; x1: number }[] = [];
-    const stakes: { x: number; title: string }[] = [];
+    const stakes: { x: number; x1: number; title: string }[] = [];
     let x = 30;
     for (const f of fields) {
       const x0 = x;
-      // Room for the field's signpost before the first row.
-      x += Math.max(110, f.title.length * 8.2 + 40);
+      x += Math.max(150, f.title.length * 12.8 + 60);
       f.beds.forEach((bed, bi) => {
         if (bi > 0) x += BED_GAP;
-        stakes.push({ x: x - 6, title: bed.title });
+        const start = x;
         x += 8;
         for (const plant of bed.plants) {
-          placed.push({ plant, x: x + SLOT / 2, field: f.key });
-          x += SLOT;
+          const slot = SLOT[plant.form] ?? SLOT.flower;
+          placed.push({ plant, x: Math.round(x + slot / 2), field: f.key });
+          x += slot;
         }
+        stakes.push({ x: start, x1: x, title: bed.title });
       });
       x += FIELD_PAD;
       fieldSpans.push({ key: f.key, title: f.title, x0, x1: x });
       x += 24;
     }
+    const pile = mulchCount > 0 ? x + 70 : null;
+    if (pile !== null) x += 170;
     const content = x + 30;
-    // Fit the whole farm in view when we can: widen to fill the window, and
-    // grow the sky and soil to fill its height. Past a point, scroll instead.
     const width = Math.max(content, BASE_HEIGHT * aspect);
     const height = Math.min(Math.max(BASE_HEIGHT, width / aspect), BASE_HEIGHT * 1.45);
     const shift = (height - BASE_HEIGHT) * 0.7;
-    return { placed, fieldSpans, stakes, width: Math.max(width, height * aspect), height, ground: BASE_GROUND + shift };
-  }, [fields, aspect]);
+    return { placed, fieldSpans, stakes, pile, width: Math.max(width, height * aspect), height, ground: Math.round(BASE_GROUND + shift) };
+  }, [fields, aspect, mulchCount]);
+
+  useEffect(() => onSize?.(width, HEIGHT), [width, HEIGHT, onSize]);
+
+  // Roots between connected plants, each pair once.
+  const at = useMemo(() => new Map(placed.map((p) => [p.plant.id, p])), [placed]);
+  const links = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { a: Placed; b: Placed; score: number; kind?: string | null; manual: boolean; why?: string | null }[] = [];
+    for (const p of placed) {
+      for (const l of p.plant.links ?? []) {
+        const o = at.get(l.id);
+        const key = [p.plant.id, l.id].sort().join("|");
+        if (!o || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ a: p, b: o, score: l.score, kind: l.kind, manual: l.manual, why: l.why });
+      }
+    }
+    return out;
+  }, [placed, at]);
+
+  // Which roots to draw: a plant in focus shows all of its own; otherwise
+  // the ones you made, and (in "mine") one bundle per pair of fields for
+  // the rest that cross between fields.
+  const { shown, bundles } = useMemo(() => {
+    const touches = (l: (typeof links)[number]) => focus !== null && (l.a.plant.id === focus || l.b.plant.id === focus);
+    if (focus !== null) return { shown: links.filter(touches), bundles: [] };
+    if (roots === "all") return { shown: links, bundles: [] };
+    const span = new Map(fieldSpans.map((f) => [f.key, f]));
+    const pairs = new Map<string, { a: (typeof fieldSpans)[number]; b: (typeof fieldSpans)[number]; n: number }>();
+    for (const l of links) {
+      if (l.manual || l.a.field === l.b.field) continue;
+      const [fa, fb] = [l.a.field, l.b.field].sort((x, y) => (span.get(x)!.x0 < span.get(y)!.x0 ? -1 : 1));
+      const k = `${fa}|${fb}`;
+      const cur = pairs.get(k) ?? { a: span.get(fa)!, b: span.get(fb)!, n: 0 };
+      cur.n += 1;
+      pairs.set(k, cur);
+    }
+    return { shown: links.filter((l) => l.manual), bundles: [...pairs.values()] };
+  }, [links, focus, roots, fieldSpans]);
+
+  const hillTrees = useMemo(() => {
+    const out: { x: number; shade: string }[] = [];
+    for (let x = 60; x < width; x += 70 + (hash(String(x)) % 90)) out.push({ x, shade: hash(String(x)) % 3 ? "#4f9a45" : "#3f8a4a" });
+    return out;
+  }, [width]);
+
+  const pileArt = useMemo(
+    () =>
+      memo("hay", () => {
+        const g = new Grid(40, 16);
+        g.ellipse(20, 14, 19, 11, "#c99b52").ellipse(19, 13, 15, 8, "#ddb26a");
+        for (let i = 0; i < 22; i++) g.set(5 + ((i * 7) % 30), 6 + ((i * 5) % 8), i % 2 ? "#f1d08b" : "#a87b38");
+        return g.outline("#6b4a22", true).paths(3, -60, -45);
+      }),
+    [],
+  );
 
   return (
-    <svg className="farm-svg" style={{ aspectRatio: `${width} / ${HEIGHT}` }} viewBox={`0 0 ${width} ${HEIGHT}`} role="img" aria-label="Your garden as a farm">
+    <svg className="farm-svg pixel" style={{ aspectRatio: `${width} / ${HEIGHT}` }} viewBox={`0 0 ${width} ${HEIGHT}`} role="img" aria-label="Your garden as a farm">
       <defs>
-        <linearGradient id="farm-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#bfe3f7" />
-          <stop offset="1" stopColor="#eef8ea" />
-        </linearGradient>
-        <linearGradient id="farm-soil" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#8b6440" />
-          <stop offset="0.35" stopColor="#6f4d31" />
-          <stop offset="1" stopColor="#4b3322" />
-        </linearGradient>
+        <radialGradient id="farm-need">
+          <stop offset="0" stopColor="#ffd66b" stopOpacity="0.85" />
+          <stop offset="0.55" stopColor="#ffbf3f" stopOpacity="0.35" />
+          <stop offset="1" stopColor="#ffbf3f" stopOpacity="0" />
+        </radialGradient>
         <radialGradient id="farm-sunlit">
-          <stop offset="0" stopColor="#fff3b0" stopOpacity="0.75" />
+          <stop offset="0" stopColor="#fff3b0" stopOpacity="0.6" />
           <stop offset="1" stopColor="#fff3b0" stopOpacity="0" />
         </radialGradient>
-        <pattern id="farm-pebbles" width="90" height="60" patternUnits="userSpaceOnUse">
-          <circle cx="12" cy="14" r="2.2" fill="#5a3d27" />
-          <circle cx="58" cy="34" r="3" fill="#7d5a3c" />
-          <circle cx="78" cy="9" r="1.6" fill="#5a3d27" />
-          <circle cx="33" cy="49" r="2" fill="#80603f" />
+        <pattern id="farm-dirt" width="48" height="36" patternUnits="userSpaceOnUse">
+          <rect width="48" height="36" fill="#7a5233" />
+          <rect x="6" y="6" width="6" height="3" fill="#6a4529" />
+          <rect x="30" y="18" width="9" height="3" fill="#6a4529" />
+          <rect x="18" y="27" width="3" height="3" fill="#94683f" />
+          <rect x="39" y="6" width="3" height="3" fill="#94683f" />
+          <rect x="9" y="21" width="3" height="3" fill="#5b3a22" />
+        </pattern>
+        <pattern id="farm-dirt-deep" width="48" height="36" patternUnits="userSpaceOnUse">
+          <rect width="48" height="36" fill="#5e3d25" />
+          <rect x="12" y="9" width="6" height="3" fill="#523420" />
+          <rect x="33" y="24" width="3" height="3" fill="#77502f" />
+        </pattern>
+        <pattern id="farm-grass" width="24" height={GRASS} patternUnits="userSpaceOnUse">
+          <rect width="24" height={GRASS} fill="#6cbf45" />
+          <rect y={GRASS - 3} width="24" height="3" fill="#4d9a36" />
+          <rect x="3" y="0" width="3" height="3" fill="#8fd65a" />
+          <rect x="15" y="3" width="3" height="3" fill="#8fd65a" />
+          <rect x="9" y="6" width="3" height="3" fill="#57a83c" />
         </pattern>
       </defs>
 
-      {/* Sky, sun and clouds. */}
-      <rect width={width} height={GROUND} fill="url(#farm-sky)" />
-      <g transform={`translate(${Math.min(width, HEIGHT * aspect) - 90} 70)`}>
-        <g className="farm-sun-rays">
-          {Array.from({ length: 12 }).map((_, i) => (
-            <line key={i} y1={-40} y2={-54} stroke="#f7c948" strokeWidth={4} strokeLinecap="round" transform={`rotate(${i * 30})`} />
-          ))}
-        </g>
-        <circle r={30} fill="#f9d64a" />
+      {/* Sky in bands, the sun and drifting clouds. */}
+      {["#7cc6ef", "#8fd0f2", "#a5daf3", "#bce4f4", "#d3eef3"].map((c, i, all) => (
+        <rect key={c} y={(GROUND * i) / all.length} width={width} height={GROUND / all.length + 1} fill={c} />
+      ))}
+      <g transform={`translate(${Math.min(width, HEIGHT * aspect) - 100} 76)`} className="farm-sun-rays">
+        <Art s={{ paths: sun() }} />
       </g>
       {[0, 1, 2, 3].map((i) => (
-        <g key={i} className="farm-cloud" style={{ animationDuration: `${70 + i * 25}s`, animationDelay: `${-i * 30}s`, ["--travel" as string]: `${width + 200}px` }}>
-          <g transform={`translate(-160 ${40 + i * 34}) scale(${0.8 + (i % 2) * 0.4})`} opacity={0.9}>
-            <ellipse cx={40} cy={20} rx={40} ry={16} fill="#fff" />
-            <ellipse cx={70} cy={12} rx={26} ry={16} fill="#fff" />
-            <ellipse cx={18} cy={14} rx={20} ry={12} fill="#fff" />
+        <g key={i} className="farm-cloud" style={{ animationDuration: `${80 + i * 25}s`, animationDelay: `${-i * 30}s`, ["--travel" as string]: `${width + 200}px` }}>
+          <g transform={`translate(-160 ${30 + i * 36})`} opacity={0.95}>
+            <Art s={{ paths: cloud(i) }} />
           </g>
         </g>
       ))}
-      {/* Distant hills. */}
-      <path d={`M0 ${GROUND - 40} Q ${width * 0.2} ${GROUND - 90} ${width * 0.42} ${GROUND - 38} T ${width * 0.85} ${GROUND - 52} T ${width} ${GROUND - 30} V ${GROUND} H 0 Z`} fill="#bfe0a6" />
-      <path d={`M0 ${GROUND - 18} Q ${width * 0.3} ${GROUND - 50} ${width * 0.6} ${GROUND - 16} T ${width} ${GROUND - 22} V ${GROUND} H 0 Z`} fill="#a6d38b" />
 
-      {/* Fields: tilled strips with a fence and a signpost. */}
+      {/* Hills in pixel steps, with trees along the near one. */}
+      <path d={steppedHill(width, GROUND - 26, 70, 1.3)} fill="#9fd27f" />
+      <path d={steppedHill(width, GROUND - 6, 42, 4.1)} fill="#82c262" />
+      {hillTrees.map((t) => (
+        <g key={t.x} transform={`translate(${t.x} ${GROUND - 62}) scale(0.55)`} opacity={0.35}>
+          <Art s={{ paths: bushTree(t.shade) }} />
+        </g>
+      ))}
+
+      {/* Fields: a fence and a signpost. */}
       {fieldSpans.map((f) => (
         <g key={f.key} onMouseEnter={() => setHoverField(f.key)} onMouseLeave={() => setHoverField(null)}>
-          <rect x={f.x0} y={GROUND - 6} width={f.x1 - f.x0} height={10} rx={4} fill={hoverField === f.key ? "#7fb35e" : "#8fc46a"} />
-          {/* fence */}
-          <g stroke="#b08454" strokeWidth={3}>
-            <line x1={f.x0} y1={GROUND - 26} x2={f.x1} y2={GROUND - 26} />
-            <line x1={f.x0} y1={GROUND - 14} x2={f.x1} y2={GROUND - 14} />
-          </g>
-          {Array.from({ length: Math.floor((f.x1 - f.x0) / 60) + 1 }).map((_, i) => (
-            <rect key={i} x={f.x0 + i * 60 - 3} y={GROUND - 34} width={6} height={30} rx={2} fill="#9c7046" />
+          <title>{`${f.title}: click for a summary of this field`}</title>
+          {/* A short fence at each end marks the field, without hiding the plants. */}
+          {[f.x0, f.x1 - 84].map((fx) => (
+            <g key={fx}>
+              {[GROUND - 26, GROUND - 14].map((y) => (
+                <rect key={y} x={fx} y={y} width={84} height={5} fill={hoverField === f.key ? "#d39a5c" : "#c08a50"} stroke={WOOD_DARK} strokeWidth={2} />
+              ))}
+              {[0, 40, 80].map((dx) => (
+                <g key={dx} transform={`translate(${fx + dx - 4} ${GROUND - 36})`}>
+                  <rect width={9} height={36} fill="#a8743f" stroke={WOOD_DARK} strokeWidth={2} />
+                  <rect x={1} y={1} width={7} height={3} fill="#d39a5c" />
+                </g>
+              ))}
+            </g>
           ))}
-          {/* signpost */}
-          <g transform={`translate(${f.x0 + 24} ${GROUND - 92})`}>
-            <rect x={-3} y={30} width={6} height={56} fill="#8a6239" />
-            <rect x={-12} y={0} width={Math.max(90, f.title.length * 8.2 + 24)} height={32} rx={5} fill="#c99a62" stroke="#8a6239" strokeWidth={2} />
-            <text x={0} y={21} fontSize={14} fontWeight={700} fill="#4a3018" className="farm-sign-text">
-              {f.title}
-            </text>
+          {/* the field's ground, a little darker, so you see where it starts and ends */}
+          <rect x={f.x0} y={GROUND + GRASS} width={f.x1 - f.x0} height={6} fill="#5e3d25" opacity={0.5} />
+          <g transform={`translate(${f.x0 + 30} ${GROUND - 128})`} className={`farm-sign ${hoverField === f.key ? "hover" : ""}`} onClick={() => onFieldPick?.(f.key)} style={{ cursor: onFieldPick ? "pointer" : undefined }}>
+            <rect x={-4} y={36} width={10} height={92} fill="#8a6239" stroke={WOOD_DARK} strokeWidth={2} />
+            <Board x={Math.max(60, f.title.length * 6.4 + 22)} y={0} text={f.title} size={22} pad={10} bold />
           </g>
         </g>
       ))}
 
-      {/* Soil, cut away so you can see what's growing underground. */}
-      <rect y={GROUND} width={width} height={HEIGHT - GROUND} fill="url(#farm-soil)" />
-      <rect y={GROUND} width={width} height={HEIGHT - GROUND} fill="url(#farm-pebbles)" opacity={0.6} />
-      <path d={`M0 ${GROUND} ${Array.from({ length: Math.ceil(width / 24) }).map((_, i) => `Q ${i * 24 + 12} ${GROUND + 5} ${(i + 1) * 24} ${GROUND}`).join(" ")}`} stroke="#5c8f3d" strokeWidth={5} fill="none" />
+      {/* The ground, seen from the side: grass on top, soil below. */}
+      <rect y={GROUND + GRASS} width={width} height={(HEIGHT - GROUND) * 0.45} fill="url(#farm-dirt)" />
+      <rect y={GROUND + GRASS + (HEIGHT - GROUND) * 0.45} width={width} height={HEIGHT} fill="url(#farm-dirt-deep)" />
+      <rect y={GROUND} width={width} height={GRASS} fill="url(#farm-grass)" />
 
-      {/* Bed plaques, set into the soil at the start of each row. */}
-      {stakes.map((s, i) => {
-        const label = s.title.length > 22 ? s.title.slice(0, 21) + "…" : s.title;
-        return (
-          <g key={i} transform={`translate(${s.x} ${GROUND + 14})`}>
-            <rect x={0} y={0} width={label.length * 6.3 + 16} height={18} rx={4} fill="#f3e6cc" stroke="#a87b4b" opacity={0.92} />
-            <text x={8} y={13} fontSize={10.5} fill="#5b3c1e" fontWeight={600}>
-              {label}
-            </text>
-          </g>
-        );
-      })}
+      {/* Each bed's row: a marker plank in the soil, with the bed's name. */}
+      {stakes.map((s, i) => (
+        <g key={i} transform={`translate(0 ${GROUND + ROW_Y + 8})`}>
+          <title>{`Bed: ${s.title}`}</title>
+          <Board x={s.x + 8 + (shorten(`▸ ${s.title}`, 26).length * 11 * 0.58 + 10) / 2} y={0} text={shorten(`▸ ${s.title}`, 26)} size={11} pad={4} bold tone="#e0b27a" />
+        </g>
+      ))}
 
-      {/* Plants. */}
+      {/* Ties between fields, bundled: one root per pair, with a count. */}
+      <g className="farm-bundles">
+        {bundles.map(({ a, b, n }) => {
+          const ax = (a.x0 + a.x1) / 2;
+          const bx = (b.x0 + b.x1) / 2;
+          const top = GROUND + ROOT_TOP + 26;
+          const depth = Math.min(HEIGHT - 20, top + 30 + Math.abs(bx - ax) * 0.06);
+          const d = `M ${ax} ${top} C ${ax} ${depth}, ${bx} ${depth}, ${bx} ${top}`;
+          return (
+            <g key={`${a.key}|${b.key}`} className="farm-bundle" onClick={() => onFieldPick?.(a.key)} style={{ cursor: "pointer" }}>
+              <title>{`${a.title} and ${b.title} share ${n} ${n === 1 ? "tie" : "ties"}: hover a plant to see its own roots`}</title>
+              <path d={d} stroke="transparent" strokeWidth={16} fill="none" />
+              <path d={d} stroke="#3a2414" strokeWidth={4 + Math.min(n, 6)} fill="none" strokeDasharray="2 8" strokeLinecap="round" opacity={0.7} />
+              <Board x={(ax + bx) / 2} y={top * 0.2 + depth * 0.8 - 8} text={`${n} ${n === 1 ? "tie" : "ties"}`} size={10} pad={3} tone="#d9b98c" />
+            </g>
+          );
+        })}
+      </g>
+
+      {/* Roots: only between connected seeds. Click one to say why they're connected. */}
+      <g className="farm-links">
+        {shown.map(({ a, b, score, kind, manual, why }) => {
+          const key = `${a.plant.id}|${b.plant.id}`;
+          const lit = (focus !== null && (a.plant.id === focus || b.plant.id === focus)) || hoverLink === key;
+          const faded = focus !== null && !lit;
+          const dx = Math.abs(b.x - a.x);
+          const top = GROUND + ROOT_TOP;
+          const depth = top + Math.min(HEIGHT - top - 24, 18 + dx * 0.2);
+          const d = `M ${a.x} ${GROUND + 4} V ${top} C ${a.x} ${depth}, ${b.x} ${depth}, ${b.x} ${top} V ${GROUND + 4}`;
+          const colour = manual ? "#e8c170" : score > 0.8 ? "#e6c79a" : "#cfa877";
+          const midY = top * 0.25 + depth * 0.75;
+          return (
+            <g
+              key={key}
+              className={`farm-link ${lit ? "lit" : ""}`}
+              opacity={faded ? 0.15 : lit ? 1 : 0.75}
+              onMouseEnter={() => setHoverLink(key)}
+              onMouseLeave={() => setHoverLink(null)}
+              onClick={(e) => onLinkPick?.(a.plant, b.plant, e.clientX, e.clientY)}
+              style={{ cursor: onLinkPick ? "pointer" : undefined }}
+            >
+              <title>{`${a.plant.label} ↔ ${b.plant.label}${kind ? ` · ${kind}` : ""}${why ? `: ${why}` : ""} (click to say why)`}</title>
+              <path d={d} stroke="transparent" strokeWidth={18} fill="none" />
+              <path d={d} stroke="#3a2414" strokeWidth={lit ? 9 : 6 + score * 2} fill="none" strokeLinejoin="round" />
+              <path d={d} stroke={lit ? "#ffe9a8" : colour} strokeWidth={lit ? 5 : 3 + score * 2} fill="none" strokeLinejoin="round" />
+              {lit && <path d={d} stroke="#fff6cf" strokeWidth={2} fill="none" className="farm-link-flow" />}
+              {(kind || why || lit) && <Board x={(a.x + b.x) / 2} y={midY - 9} text={shorten(kind || (why ? "why…" : "＋ why?"), 18)} size={10} pad={3} tone={manual ? "#f0cf8a" : "#e8c79a"} />}
+            </g>
+          );
+        })}
+      </g>
+
+      {/* Plants, each with a plaque saying what it is. */}
       {placed.map(({ plant, x }) => (
         <g
           key={plant.id}
+          id={`plant-${plant.id}`}
           transform={`translate(${x} ${GROUND})`}
           className={highlight === plant.id ? "farm-highlight" : ""}
           onMouseEnter={(e) => onHover(plant, e.clientX, e.clientY)}
           onMouseMove={(e) => onHover(plant, e.clientX, e.clientY)}
           onMouseLeave={(e) => onHover(null, e.clientX, e.clientY)}
         >
-          <g transform={`scale(${PLANT_SCALE})`}>
-          <PlantArt
-            p={plant}
-            nudge={nudges.get(plant.id)}
-            dim={dimmed(plant)}
-            onPick={() => onPick(plant, x, GROUND)}
-          />
+          <PlantArt p={plant} nudge={nudges.get(plant.id)} dim={dimmed(plant)} suggested={suggested.has(plant.id)} rustle={rustling === plant.id} onPick={() => onPick(plant, x, GROUND)} />
+          <g className={dimmed(plant) ? "farm-plaque dim" : "farm-plaque"} onClick={() => onPick(plant, x, GROUND)} style={{ cursor: "pointer" }}>
+            <Board x={0} y={PLAQUE_Y} text={shorten(plant.label || plant.title || "Note", 18)} size={12} pad={4} tone="#f3e2c0" />
           </g>
         </g>
       ))}
 
+      {/* The mulch heap: seeds resting out of the way. */}
+      {pile !== null && (
+        <g transform={`translate(${pile} ${GROUND})`} className="farm-pile" onClick={onMulchPile} style={{ cursor: "pointer" }}>
+          <Art s={{ paths: pileArt }} />
+          <Board x={0} y={-82} text={`🌾 ${mulchCount} resting`} size={12} pad={5} bold />
+        </g>
+      )}
+
+      {/* What just happened, played out where it happened. */}
+      {effect && at.get(effect.id) && (
+        <g key={`${effect.id}-${effect.kind}`} transform={`translate(${at.get(effect.id)!.x} ${GROUND})`} className={`farm-fx fx-${effect.kind}`}>
+          {effect.kind === "mulch" &&
+            Array.from({ length: 16 }).map((_, i) => (
+              <rect key={i} x={-30 + i * 4} y={-130 - (i % 4) * 14} width={3} height={6} fill={i % 2 ? "#e8c27a" : "#b88a3e"} className="fx-fall" style={{ animationDelay: `${(i % 5) * 0.06}s` }} />
+            ))}
+          {effect.kind === "compost" &&
+            Array.from({ length: 10 }).map((_, i) => (
+              <rect key={i} width={6} height={3} fill={i % 2 ? "#a4692f" : "#c98f3f"} transform={`translate(${-24 + i * 5} ${-80 - (i % 3) * 20})`} className="fx-swirl" style={{ animationDelay: `${i * 0.05}s` }} />
+            ))}
+          {effect.kind === "graft" && <rect x={-40} y={-100} width={80} height={80} fill="none" stroke="#9be07a" strokeWidth={5} className="fx-ring" />}
+          {effect.kind === "sun" && (
+            <g transform="translate(0 -90)" className="fx-ring">
+              <Art s={{ paths: sun() }} />
+            </g>
+          )}
+          {effect.label && (
+            <text y={-150} textAnchor="middle" fontSize={20} fontWeight={700} fill="#fff" stroke="#5b3c1e" strokeWidth={4} paintOrder="stroke" className="fx-rise" fontFamily={FONT}>
+              {effect.label}
+            </text>
+          )}
+        </g>
+      )}
+
+      {/* Rabbits and birds drop by now and then. */}
+      <Critters spots={placed.map(({ plant, x }) => ({ id: plant.id, x, top: plantSprite(plant, vitality(plant)).top, half: plantSprite(plant, vitality(plant)).half }))} ground={GROUND} width={width} onVisit={setRustling} />
+
       {/* A worm, because every farm needs one. */}
       <g className="farm-worm" style={{ ["--travel" as string]: `${width}px` }}>
-        <path d={`M 0 ${HEIGHT - 40} q 6 -6 12 0 t 12 0 t 12 0`} stroke="#d98c8c" strokeWidth={5} fill="none" strokeLinecap="round" />
+        {[0, 6, 12, 18].map((x, i) => (
+          <rect key={x} x={x} y={HEIGHT - 40 - (i % 2) * 3} width={6} height={5} fill="#e09a9a" stroke="#8a4a4a" strokeWidth={1} />
+        ))}
       </g>
     </svg>
   );

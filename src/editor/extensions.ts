@@ -6,6 +6,9 @@ import { Extension, InputRule, markInputRule, markPasteRule, Node, PasteRule, me
 import { PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
+import Image from "@tiptap/extension-image";
+import CodeBlock from "@tiptap/extension-code-block";
+import { AttachmentImage, DiagramCodeBlock, FileDrop } from "./attachments";
 import { Bold, starInputRegex as boldStarRegex } from "@tiptap/extension-bold";
 import { Italic, underscoreInputRegex, underscorePasteRegex } from "@tiptap/extension-italic";
 import { Strike } from "@tiptap/extension-strike";
@@ -21,6 +24,7 @@ import { JiraChipView } from "./JiraChip";
 import { EMOJI } from "./emoji";
 import { resolveDateWord, relativeDateLabel } from "./dates";
 import { SLASH_COMMANDS } from "./slashCommands";
+import { WikiLinks } from "./wikilinks";
 
 export interface SeedbedOptions {
   /** Slack habit: `*text*` means bold (and `_text_` means italic). */
@@ -198,6 +202,34 @@ const PersonMention = Mention.extend({ name: "person" }).configure({
   },
 });
 
+/** A #theme: a tag that cuts across beds ("hiring", "cost-savings"). */
+export const ThemeNode = Node.create({
+  name: "theme",
+  group: "inline",
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return {
+      id: { default: "", parseHTML: (el) => el.getAttribute("data-id") },
+      label: { default: "", parseHTML: (el) => el.getAttribute("data-label") },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-type="theme"]' }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return [
+      "span",
+      mergeAttributes(HTMLAttributes, { "data-type": "theme", "data-id": node.attrs.id, "data-label": node.attrs.label, class: "chip chip-theme" }),
+      `#${node.attrs.label || node.attrs.id}`,
+    ];
+  },
+  renderText({ node }) {
+    return `#${node.attrs.label || node.attrs.id}`;
+  },
+});
+
+// "#" offers themes first (tags across beds), then beds (where a note lives).
 const BedMention = Mention.extend({ name: "bed" }).configure({
   HTMLAttributes: { class: "chip chip-bed" },
   renderText: ({ node }) => `#${node.attrs.label ?? node.attrs.id}`,
@@ -215,20 +247,29 @@ const BedMention = Mention.extend({ name: "bed" }).configure({
     // Only trigger at a word start, so "C#" or "issue#4" stay text.
     allowedPrefixes: [" ", "("],
     items: async ({ query }) => {
-      const beds = await api.beds().catch(() => []);
-      const q = query.toLowerCase();
-      const items = beds
-        .filter((b) => b.slug.includes(q) || b.title.toLowerCase().includes(q))
-        .slice(0, 8)
-        .map<MenuItem>((b) => ({ id: b.slug, label: b.slug, hint: b.title, icon: "🌿" }));
-      const slug = slugify(query);
-      if (slug && !beds.some((b) => b.slug === slug)) {
-        items.push({ id: slug, label: slug, hint: "Plant a new bed", icon: "➕" });
+      const [themes, beds] = await Promise.all([api.themes().catch(() => []), api.beds().catch(() => [])]);
+      const q = slugify(query);
+      const items = themes
+        .filter((t) => !q || t.slug.includes(q))
+        .slice(0, 6)
+        .map<MenuItem>((t) => ({ id: `theme:${t.slug}`, label: t.slug, hint: `theme · ${t.count} ${t.count === 1 ? "note" : "notes"}`, icon: "🏷️" }));
+      if (q && !themes.some((t) => t.slug === q)) {
+        items.push({ id: `theme:${q}`, label: q, hint: "New theme", icon: "➕" });
       }
+      items.push(
+        ...beds
+          .filter((b) => q && (b.slug.includes(q) || b.title.toLowerCase().includes(query.toLowerCase())))
+          .slice(0, 3)
+          .map<MenuItem>((b) => ({ id: `bed:${b.slug}`, label: b.slug, hint: `bed · ${b.title}`, icon: "🌿" })),
+      );
       return items;
     },
-    command: ({ editor, range, props }) => insertChip(editor, range, "bed", props as MenuItem),
-    render: menuRenderer("Type a name to plant a new bed"),
+    command: ({ editor, range, props }) => {
+      const item = props as MenuItem;
+      const [kind, ...rest] = item.id.split(":");
+      insertChip(editor, range, kind === "bed" ? "bed" : "theme", { ...item, id: rest.join(":") });
+    },
+    render: menuRenderer("Type a theme, like #hiring"),
   },
 });
 
@@ -310,7 +351,9 @@ export function seedbedExtensions(opts: SeedbedOptions & { headless?: boolean })
       // Markdown has no underline; leaving it out keeps files lossless.
       underline: false,
       heading: { levels: [1, 2, 3] },
+      codeBlock: false,
     }),
+    ...(opts.headless ? [Image.configure({ inline: true }), CodeBlock] : [AttachmentImage, DiagramCodeBlock, FileDrop]),
     boldExtension(opts.slackStyleBold),
     italicExtension(opts.slackStyleBold),
     StrikeExtension,
@@ -320,13 +363,15 @@ export function seedbedExtensions(opts: SeedbedOptions & { headless?: boolean })
     Placeholder.configure({
       placeholder:
         opts.placeholder ??
-        "Just start typing…  @ for people, # for beds, / for commands, [] for a sprout",
+        "Just start typing…  @ for people, # for beds, [[ to link a note, / for commands, [] for a sprout",
     }),
     PersonMention,
     BedMention,
+    ThemeNode,
     JiraNode.configure({ reactView: !opts.headless }),
     DateNode,
     EmojiShortcodes,
     SlashCommands,
+    ...(opts.headless ? [] : [WikiLinks]),
   ];
 }

@@ -12,6 +12,7 @@
 //
 //   person  [@Sarah Chen](person:sarah@example.com)
 //   bed     [#q1-planning](bed:q1-planning)
+//   theme   [#hiring](theme:hiring)
 //   jira    [PLAT-1234](jira:PLAT-1234)
 //   date    [Dec 19, 2026](date:2026-12-19)
 
@@ -37,14 +38,14 @@ export function markdownToHtml(markdown: string): string {
 function convertChips(doc: Document) {
   for (const a of Array.from(doc.querySelectorAll("a[href]"))) {
     const href = a.getAttribute("href") ?? "";
-    const m = href.match(/^(person|bed|jira|date):(.*)$/);
+    const m = href.match(/^(person|bed|theme|jira|date):(.*)$/);
     if (!m) continue;
     const [, kind, rawValue] = m;
     const value = decodeURIComponent(rawValue);
     const text = a.textContent ?? "";
     const span = doc.createElement("span");
     span.setAttribute("data-type", kind);
-    if (kind === "person" || kind === "bed") {
+    if (kind === "person" || kind === "bed" || kind === "theme") {
       span.setAttribute("data-id", value);
       span.setAttribute("data-label", text.replace(/^[@#]/, ""));
     } else if (kind === "jira") {
@@ -268,6 +269,8 @@ function inlineAtom(node: JSONContent): string {
       return `[@${a.label ?? a.id}](person:${encodeURI(String(a.id ?? ""))})`;
     case "bed":
       return `[#${a.label ?? a.id}](bed:${encodeURI(String(a.id ?? ""))})`;
+    case "theme":
+      return `[#${a.label ?? a.id}](theme:${encodeURI(String(a.id ?? ""))})`;
     case "jira":
       return `[${a.key}](jira:${a.key})`;
     case "date":

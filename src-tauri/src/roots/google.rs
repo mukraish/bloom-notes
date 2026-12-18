@@ -15,6 +15,17 @@ use tokio::net::TcpListener;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const EVENTS_URL: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+
+/// Google's addresses, or a stand-in's when `base` is set (the demo services).
+fn urls(base: &str) -> (String, String, String) {
+    let b = base.trim().trim_end_matches('/');
+    if b.is_empty() {
+        (AUTH_URL.into(), TOKEN_URL.into(), EVENTS_URL.into())
+    } else {
+        (format!("{b}/o/oauth2/v2/auth"), format!("{b}/token"), format!("{b}/calendar/v3/calendars/primary/events"))
+    }
+}
 const SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
 
 #[derive(Default)]
@@ -35,6 +46,7 @@ fn random_string(len: usize) -> String {
 pub async fn connect(
     http: &reqwest::Client,
     client_id: &str,
+    base: &str,
     open_browser: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
     if client_id.trim().is_empty() {
@@ -47,7 +59,8 @@ pub async fn connect(
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = random_string(24);
 
-    let mut url = url::Url::parse(AUTH_URL).unwrap();
+    let (auth_url, token_url, _) = urls(base);
+    let mut url = url::Url::parse(&auth_url).map_err(|e| Error::msg(format!("Bad Google address {auth_url}: {e}")))?;
     url.query_pairs_mut()
         .append_pair("client_id", client_id.trim())
         .append_pair("redirect_uri", &redirect)
@@ -65,7 +78,7 @@ pub async fn connect(
         .map_err(|_| Error::msg("Timed out waiting for Google sign-in."))??;
 
     let resp: Value = http
-        .post(TOKEN_URL)
+        .post(&token_url)
         .form(&[
             ("code", code.as_str()),
             ("client_id", client_id.trim()),
@@ -113,7 +126,7 @@ async fn wait_for_code(listener: &TcpListener, expected_state: &str) -> Result<S
     }
 }
 
-async fn access_token(http: &reqwest::Client, client_id: &str, st: &mut GoogleState) -> Result<String> {
+async fn access_token(http: &reqwest::Client, client_id: &str, base: &str, st: &mut GoogleState) -> Result<String> {
     if let Some((tok, exp)) = &st.access {
         if Instant::now() < *exp {
             return Ok(tok.clone());
@@ -122,7 +135,7 @@ async fn access_token(http: &reqwest::Client, client_id: &str, st: &mut GoogleSt
     let refresh = secrets::get("google_refresh_token").ok_or_else(|| Error::msg("Google Calendar isn't connected."))?;
     let secret = secrets::get("google_client_secret").unwrap_or_default();
     let resp: Value = http
-        .post(TOKEN_URL)
+        .post(urls(base).1)
         .form(&[
             ("client_id", client_id.trim()),
             ("client_secret", secret.as_str()),
@@ -142,18 +155,18 @@ async fn access_token(http: &reqwest::Client, client_id: &str, st: &mut GoogleSt
 }
 
 /// Today's timed events (cached for five minutes).
-pub async fn todays_events(http: &reqwest::Client, client_id: &str, st: &mut GoogleState) -> Result<Vec<CalendarEvent>> {
+pub async fn todays_events(http: &reqwest::Client, client_id: &str, base: &str, st: &mut GoogleState) -> Result<Vec<CalendarEvent>> {
     if let Some((events, at)) = &st.events {
         if at.elapsed() < Duration::from_secs(300) {
             return Ok(events.clone());
         }
     }
-    let token = access_token(http, client_id, st).await?;
+    let token = access_token(http, client_id, base, st).await?;
     let now = chrono::Local::now();
     let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).single().unwrap_or(now);
     let end = start + ChronoDuration::days(1);
     let resp: Value = http
-        .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
+        .get(urls(base).2)
         .bearer_auth(token)
         .query(&[
             ("singleEvents", "true"),

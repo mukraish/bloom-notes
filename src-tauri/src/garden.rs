@@ -96,7 +96,10 @@ impl Garden {
                     continue;
                 }
                 if path.is_dir() {
-                    stack.push(path);
+                    // _templates and other _folders hold Bloom's own files, not seeds
+                    if !name.starts_with('_') {
+                        stack.push(path);
+                    }
                 } else if name.ends_with(".md") && !name.starts_with('_') && name != "README.md" {
                     let rel = to_slash(path.strip_prefix(&self.root).unwrap_or(&path));
                     match self.read(&rel) {
@@ -179,6 +182,8 @@ fn to_slash(p: &Path) -> String {
 struct FrontMatter<'a> {
     id: &'a str,
     title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_from: &'a Option<String>,
     created: &'a str,
     updated: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -197,6 +202,20 @@ struct FrontMatter<'a> {
     tended: &'a Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     composted: &'a bool,
+    #[serde(skip_serializing_if = "is_false")]
+    mulched: &'a bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remind: &'a Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    practice: &'a bool,
+    #[serde(skip_serializing_if = "is_false")]
+    kept: &'a bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: &'a Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pinned: &'a bool,
 }
 
 fn is_empty_soil(s: &&crate::model::Soil) -> bool {
@@ -210,6 +229,7 @@ pub fn render(seed: &Seed) -> Result<String> {
     let front = FrontMatter {
         id: &seed.id,
         title: &seed.title,
+        title_from: &seed.title_from,
         created: &seed.created,
         updated: &seed.updated,
         plot: &seed.plot,
@@ -220,10 +240,54 @@ pub fn render(seed: &Seed) -> Result<String> {
         suggested_sprouts: &seed.suggested_sprouts,
         tended: &seed.tended,
         composted: &seed.composted,
+        mulched: &seed.mulched,
+        priority: &seed.priority,
+        remind: &seed.remind,
+        practice: &seed.practice,
+        kept: &seed.kept,
+        color: &seed.color,
+        pinned: &seed.pinned,
     };
     let yaml = serde_yaml::to_string(&front)?;
     let body = seed.body.trim_end();
     Ok(if body.is_empty() { format!("---\n{yaml}---\n") } else { format!("---\n{yaml}---\n\n{body}\n") })
+}
+
+/// A template of your own: `_templates/*.md` in the garden, with a `name`
+/// and `icon` in its frontmatter and the starting text as its body.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UserTemplate {
+    pub name: String,
+    pub icon: String,
+    pub body: String,
+}
+
+impl Garden {
+    pub fn templates(&self) -> Vec<UserTemplate> {
+        #[derive(serde::Deserialize, Default)]
+        struct Front {
+            name: Option<String>,
+            icon: Option<String>,
+            order: Option<i64>,
+        }
+        let Ok(entries) = fs::read_dir(self.root.join("_templates")) else { return vec![] };
+        let mut out: Vec<(i64, UserTemplate)> = vec![];
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".md") || name.starts_with('.') {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(e.path()) else { continue };
+            let (front, body) = match text.strip_prefix("---\n").and_then(|r| r.split_once("\n---")) {
+                Some((f, b)) => (serde_yaml::from_str::<Front>(f).unwrap_or_default(), b.trim_start_matches('\n').trim_start().to_string()),
+                None => (Front::default(), text.clone()),
+            };
+            let fallback = crate::text::titleize(&name.trim_end_matches(".md").replace('-', " "));
+            out.push((front.order.unwrap_or(100), UserTemplate { name: front.name.unwrap_or(fallback), icon: front.icon.unwrap_or_else(|| "📄".into()), body }));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.name.cmp(&b.1.name)));
+        out.into_iter().map(|(_, t)| t).collect()
+    }
 }
 
 pub fn parse(text: &str) -> Result<Seed> {
@@ -273,6 +337,48 @@ mod tests {
             body: "## Notes\n\n- [ ] follow up\n".into(),
             ..Default::default()
         }
+    }
+
+    /// `BLOOM_CHECK=<folder> cargo test checks_a_garden_folder -- --ignored`
+    /// reads every seed, bed and template in a garden and fails on any problem.
+    #[test]
+    #[ignore]
+    fn checks_a_garden_folder() {
+        let Ok(dir) = std::env::var("BLOOM_CHECK") else { return };
+        let g = Garden { root: dir.into() };
+        let (seeds, problems) = g.all();
+        assert!(problems.is_empty(), "{problems:#?}");
+        for s in &seeds {
+            if let (Some(p), Some(b)) = (&s.plot, &s.bed) {
+                assert!(g.bed_meta(p, b).is_some(), "no _bed.md for {p}/{b}");
+            }
+        }
+        let roster: crate::farmers::Roster = toml::from_str(&std::fs::read_to_string(g.root.join("_farmers.toml")).unwrap()).unwrap();
+        println!("{} seeds, {} beds' notes, {} templates, {} people", seeds.len(), seeds.iter().filter(|s| s.bed.is_some()).count(), g.templates().len(), roster.farmers.len());
+    }
+
+    #[test]
+    fn reads_your_templates_and_skips_underscore_folders() {
+        let dir = std::env::temp_dir().join(format!("bloom-tpl-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("_templates")).unwrap();
+        std::fs::write(dir.join("_templates/incident.md"), "---\nname: Incident\nicon: \"🔥\"\norder: 1\n---\n\n**Impact:** \n").unwrap();
+        std::fs::write(dir.join("_templates/cost-review.md"), "**Spend:** ").unwrap();
+        let g = Garden { root: dir.clone() };
+        let t = g.templates();
+        assert_eq!(t[0].name, "Incident");
+        assert_eq!(t[0].icon, "🔥");
+        assert_eq!(t[0].body, "**Impact:** \n");
+        assert_eq!(t[1].name, "Cost review");
+        assert!(g.all().0.is_empty(), "templates aren't seeds");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn keeps_what_the_keep_board_sets() {
+        let seed = Seed { id: "k".into(), title: "Sayings".into(), kept: true, pinned: true, color: Some("yellow".into()), body: "- two-way door".into(), ..Default::default() };
+        let back = parse(&render(&seed).unwrap()).unwrap();
+        assert!(back.kept && back.pinned);
+        assert_eq!(back.color.as_deref(), Some("yellow"));
     }
 
     #[test]

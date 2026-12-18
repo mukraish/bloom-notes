@@ -1,0 +1,893 @@
+//! Workflows: reports and documents the Gardener writes from your notes
+//! (daily, weekly and quarterly summaries, status reports, value & savings,
+//! decision logs, risks, briefs), tools for one note (ask for more detail,
+//! explain, fill in, find gaps, quantify value, draw a flowchart, draft a
+//! recap), and suggestions for what you'd usually do but haven't lately.
+
+use crate::app::{now, summarize, App};
+use crate::error::Result;
+use crate::garden::HARVEST_PLOT;
+use crate::gardener::{check, gardener_system, ollama};
+use crate::model::*;
+use crate::text;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Where a report looks: everything, one bed, one theme or one person.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase", tag = "kind", content = "id")]
+pub enum Scope {
+    #[default]
+    All,
+    Bed(String),
+    Theme(String),
+    Farmer(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportKind {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub icon: &'static str,
+    pub blurb: &'static str,
+    /// How far back it looks.
+    pub days: i64,
+    /// How often it's usually written, for "you usually…" suggestions.
+    pub every_days: i64,
+    sections: &'static str,
+}
+
+pub fn report_kinds() -> Vec<ReportKind> {
+    vec![
+        ReportKind { key: "daily", name: "Daily wrap-up", icon: "🌇", blurb: "What happened today and what's next.", days: 1, every_days: 1, sections: "## Done today, ## In progress, ## Tomorrow" },
+        ReportKind { key: "weekly", name: "Weekly summary", icon: "🗓️", blurb: "The week's progress, decisions and what's next.", days: 7, every_days: 7, sections: "## Highlights, ## Progress, ## Decisions, ## Blockers & risks, ## Next week" },
+        ReportKind { key: "quarterly", name: "Quarterly review", icon: "📈", blurb: "Themes, outcomes and lessons from the last 90 days.", days: 90, every_days: 90, sections: "## Outcomes, ## Themes, ## What worked, ## What didn't, ## Next quarter" },
+        ReportKind { key: "status", name: "Status report", icon: "🚦", blurb: "For your manager or stakeholders: on track, at risk, asks.", days: 14, every_days: 14, sections: "## Overall status (one line: On track / At risk / Off track, and why), ## Progress, ## Risks & blockers, ## Asks, ## Next" },
+        ReportKind { key: "value", name: "Value & savings", icon: "💰", blurb: "The value delivered: time, money, risk avoided, who benefits.", days: 30, every_days: 30, sections: "## Value delivered, ## Savings (time, cost, risk; mark estimates as estimates), ## Who benefited, ## Still to prove" },
+        ReportKind { key: "decisions", name: "Decision log", icon: "⚖️", blurb: "Every decision in your notes, with context and owner.", days: 90, every_days: 30, sections: "## Decisions (one bullet each: **decision** — why, who, when)" },
+        ReportKind { key: "risks", name: "Risks & blockers", icon: "🧱", blurb: "What's in the way, from your notes and Thorns.", days: 30, every_days: 14, sections: "## Blockers, ## Risks, ## Scope creep, ## Suggested actions" },
+        ReportKind { key: "brief", name: "One-page brief", icon: "📄", blurb: "A shareable summary of a bed, theme or person.", days: 3650, every_days: 0, sections: "## In one line, ## Background, ## Where it stands, ## Open questions, ## Next steps" },
+    ]
+}
+
+fn scope_label(app: &App, scope: &Scope) -> String {
+    match scope {
+        Scope::All => "everything".into(),
+        Scope::Bed(k) => app.bed_title(k),
+        Scope::Theme(t) => format!("#{t}"),
+        Scope::Farmer(id) => app.farmer(id).map(|p| p.summary.farmer.name).unwrap_or_else(|_| id.clone()),
+    }
+}
+
+/// The seeds a report reads: in scope, edited within `days`, newest first.
+fn gather(app: &App, scope: &Scope, days: i64) -> Result<Vec<Seed>> {
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    let all: Vec<Seed> = app.live_seeds();
+    let ids: Option<Vec<String>> = match scope {
+        Scope::All => None,
+        Scope::Bed(k) => Some(app.seeds_in(k)?.into_iter().map(|s| s.id).collect()),
+        Scope::Theme(t) => Some(app.theme(t)?.seeds.into_iter().map(|s| s.id).collect()),
+        Scope::Farmer(f) => Some(app.farmer(f)?.seeds.into_iter().map(|s| s.id).collect()),
+    };
+    let mut out: Vec<Seed> = all
+        .into_iter()
+        .filter(|s| !s.body.trim().is_empty() && ids.as_ref().is_none_or(|ids| ids.contains(&s.id)))
+        .filter(|s| chrono::DateTime::parse_from_rfc3339(&s.updated).map(|t| t.with_timezone(&chrono::Utc).to_rfc3339() >= cutoff).unwrap_or(false))
+        .collect();
+    out.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(out)
+}
+
+fn material(seeds: &[Seed], budget: usize) -> String {
+    let mut m = String::new();
+    for s in seeds {
+        let per = (budget / seeds.len().max(1)).clamp(400, 1500);
+        m.push_str(&format!("\n### {} (edited {})\n{}\n", if s.title.is_empty() { "Untitled" } else { &s.title }, &s.updated[..10.min(s.updated.len())], s.body.chars().take(per).collect::<String>()));
+        if m.len() > budget {
+            break;
+        }
+    }
+    m
+}
+
+/// Writes a report and plants it in Harvests. Returns the new seed.
+///
+/// The numbers, charts and tables are worked out here from the notes, so
+/// they're exact; the Gardener only writes the short words around them.
+pub async fn report(app: &App, kind: &str, scope: Scope) -> Result<Seed> {
+    let k = report_kinds().into_iter().find(|k| k.key == kind).ok_or_else(|| crate::error::Error::msg("Unknown report."))?;
+    let seeds = gather(app, &scope, k.days)?;
+    let label = scope_label(app, &scope);
+    let thorns = if matches!(k.key, "risks" | "status" | "weekly") { app.thorns().unwrap_or_default() } else { vec![] };
+    let in_scope: std::collections::HashSet<&str> = seeds.iter().map(|s| s.id.as_str()).collect();
+    let thorns: Vec<_> = thorns.into_iter().filter(|t| matches!(scope, Scope::All) || in_scope.contains(t.seed_id.as_str())).collect();
+    let facts = Facts::of(app, &seeds, &thorns, k.days);
+
+    let mut words = String::new();
+    if check(app).await.ok && !seeds.is_empty() {
+        let a = app.almanac();
+        let thorn_text = thorns.iter().take(10).map(|t| format!("- {} ({})", t.text, t.category.as_deref().unwrap_or("friction"))).collect::<Vec<_>>().join("\n");
+        let prompt = format!(
+            "Today is {}. Notes about {label} from the last {} days:\n{}\n{}\n\
+             The report already shows these figures as charts and tables, so don't repeat them or list to-dos: {}.\n\n\
+             Write the words of a {} in Markdown. Start with one line: **In short:** then one or two plain sentences on what mattered most. \
+             Then these sections: {}. At most 3 bullets per section, each under 15 words: what changed, why it matters, names, dates, ticket keys. \
+             Leave out any section with nothing new, and skip routine updates. Under 180 words in all. \
+             Only use facts from the notes. Don't add a title.{}",
+            chrono::Local::now().format("%Y-%m-%d (%A)"),
+            k.days.min(365),
+            material(&seeds, 14000),
+            if thorn_text.is_empty() { String::new() } else { format!("\nFriction noted (thorns):\n{thorn_text}\n") },
+            facts.gist(),
+            k.name.to_lowercase(),
+            k.sections,
+            if a.strategy == crate::strategy::Strategy::Gfd { " Lead with the value delivered." } else { "" },
+        );
+        match ollama(app).chat_text(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt).await {
+            Ok(t) => words = tidy_words(&t),
+            Err(e) => eprintln!("bloom: report failed: {e}"),
+        }
+    }
+    let body = compose(&k, &facts, &words, &seeds, &label);
+
+    let title = format!(
+        "{} · {}{}",
+        k.name,
+        chrono::Local::now().format("%b %-d, %Y"),
+        if matches!(scope, Scope::All) { String::new() } else { format!(" · {label}") }
+    );
+    let seed = app.create(false, None, None).await?;
+    let s = app.update(&seed.id, |s| {
+        s.title = title.clone();
+        s.title_from = Some(TITLE_YOURS.into());
+        s.body = body.clone();
+        s.plot = Some(HARVEST_PLOT.into());
+        s.bed = None;
+        s.markers = vec!["report".into(), format!("report-{}", k.key)];
+        s.tended = Some(now());
+        s.updated = now();
+        Ok(())
+    })?;
+    app.emit("garden-changed");
+    Ok(s)
+}
+
+/// The Gardener's words, trimmed: no title it added anyway, no sections it
+/// left empty, no runaway bullet lists.
+fn tidy_words(t: &str) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut bullets = 0;
+    for line in t.trim().lines() {
+        let l = line.trim_end();
+        if l.starts_with("# ") {
+            continue;
+        }
+        if l.starts_with("## ") {
+            // drop the previous heading if nothing followed it
+            if out.last().is_some_and(|p| p.starts_with("## ")) {
+                out.pop();
+            }
+            bullets = 0;
+        } else if l.trim_start().starts_with(['-', '*']) && !l.trim_start().starts_with("**") {
+            bullets += 1;
+            if bullets > 4 {
+                continue;
+            }
+        }
+        out.push(l.to_string());
+    }
+    while out.last().is_some_and(|p| p.starts_with("## ") || p.trim().is_empty()) {
+        out.pop();
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// A ```chart block: its kind and title, then one row per line.
+/// See `src/editor/charts.ts` for how it's drawn.
+fn chart(kind: &str, title: &str, rows: &[String]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!("```chart\n{kind} {title}\n{}\n```\n\n", rows.join("\n"))
+}
+
+fn cell(s: &str) -> String {
+    let s = text::plain_text(s).replace(['|', '\n'], " ");
+    let s = s.trim();
+    if s.chars().count() > 90 {
+        format!("{}…", s.chars().take(88).collect::<String>().trim_end())
+    } else {
+        s.to_string()
+    }
+}
+
+/// What a report can show, counted from its notes.
+struct Facts {
+    notes: usize,
+    new: usize,
+    done: usize,
+    open: Vec<Sprout>,
+    overdue: usize,
+    meetings: usize,
+    /// (bucket label, notes) oldest first.
+    activity: Vec<(String, usize)>,
+    activity_unit: &'static str,
+    fields: Vec<(String, usize)>,
+    people: Vec<(String, usize)>,
+    /// (decision, note title, date)
+    decisions: Vec<(String, String, String)>,
+    /// (friction, note title, quiet days)
+    thorns: Vec<(String, String, i64)>,
+}
+
+impl Facts {
+    fn of(app: &App, seeds: &[Seed], thorns: &[crate::threads::Thread], days: i64) -> Facts {
+        let today = chrono::Local::now().date_naive();
+        let today_s = today.format("%Y-%m-%d").to_string();
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+        let title = |s: &Seed| if s.title.is_empty() { "Untitled".to_string() } else { s.title.clone() };
+
+        let sprouts: Vec<Sprout> = seeds.iter().flat_map(|s| text::sprouts(&s.id, &title(s), s.bed.as_deref(), &s.body)).collect();
+        let mut open: Vec<Sprout> = sprouts.iter().filter(|s| !s.done).cloned().collect();
+        // overdue first, then soonest due, then the rest
+        open.sort_by(|a, b| match (&a.due, &b.due) {
+            (Some(x), Some(y)) => x.cmp(y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        });
+        let overdue = open.iter().filter(|s| s.due.as_deref().is_some_and(|d| d < today_s.as_str())).count();
+
+        // When the notes were written: by day for a week or two, by week
+        // for a quarter, by month beyond.
+        let local_day = |iso: &str| chrono::DateTime::parse_from_rfc3339(iso).ok().map(|t| t.with_timezone(&chrono::Local).date_naive());
+        let (activity, activity_unit) = if days < 2 {
+            (vec![], "")
+        } else if days <= 14 {
+            let mut v: Vec<(String, usize)> = (0..days).rev().map(|i| ((today - chrono::Duration::days(i)).format("%a %-d").to_string(), 0)).collect();
+            for s in seeds {
+                if let Some(d) = local_day(&s.updated) {
+                    let back = (today - d).num_days();
+                    if (0..days).contains(&back) {
+                        v[(days - 1 - back) as usize].1 += 1;
+                    }
+                }
+            }
+            (v, "day")
+        } else if days <= 120 {
+            let weeks = (days + 6) / 7;
+            let monday = today - chrono::Duration::days(chrono::Datelike::weekday(&today).num_days_from_monday() as i64);
+            let mut v: Vec<(String, usize)> = (0..weeks).rev().map(|i| ((monday - chrono::Duration::weeks(i)).format("%b %-d").to_string(), 0)).collect();
+            for s in seeds {
+                if let Some(d) = local_day(&s.updated) {
+                    let back = (monday - d).num_days().max(-1);
+                    let w = if back < 0 { 0 } else { (back + 6) / 7 };
+                    if w < weeks {
+                        v[(weeks - 1 - w) as usize].1 += 1;
+                    }
+                }
+            }
+            (v, "week")
+        } else {
+            let mut v: Vec<(String, usize)> = vec![];
+            for i in (0..12).rev() {
+                let m = (today - chrono::Duration::days(30 * i)).format("%b %y").to_string();
+                if v.last().is_none_or(|l| l.0 != m) {
+                    v.push((m, 0));
+                }
+            }
+            for s in seeds {
+                if let Some(d) = local_day(&s.updated) {
+                    let m = d.format("%b %y").to_string();
+                    if let Some(b) = v.iter_mut().find(|b| b.0 == m) {
+                        b.1 += 1;
+                    }
+                }
+            }
+            while v.first().is_some_and(|b| b.1 == 0) {
+                v.remove(0);
+            }
+            (v, "month")
+        };
+
+        let top = |counts: HashMap<String, usize>, n: usize| -> Vec<(String, usize)> {
+            let mut v: Vec<(String, usize)> = counts.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            if v.len() > n {
+                let rest: usize = v[n - 1..].iter().map(|x| x.1).sum();
+                v.truncate(n - 1);
+                v.push(("Other".into(), rest));
+            }
+            v
+        };
+        let mut fields: HashMap<String, usize> = HashMap::new();
+        let mut people: HashMap<String, usize> = HashMap::new();
+        let mut meetings = 0;
+        for s in seeds {
+            *fields.entry(s.plot.as_deref().map(|p| app.bed_title(p)).unwrap_or_else(|| "Seedbed".into())).or_default() += 1;
+            for p in text::people(&s.body) {
+                *people.entry(p.name).or_default() += 1;
+            }
+            if s.markers.iter().any(|m| m.contains("meeting")) || s.title.contains("1:1") {
+                meetings += 1;
+            }
+        }
+
+        let decisions = seeds
+            .iter()
+            .flat_map(|s| {
+                s.body
+                    .lines()
+                    .filter(|l| crate::threads::classify_line(l) == Some(crate::threads::ThreadKind::Decision))
+                    .map(move |l| (cell(l.trim_start_matches(['-', '*', ' '])), cell(&title(s)), s.updated.get(..10).unwrap_or("").to_string()))
+            })
+            .take(30)
+            .collect();
+        let thorns = thorns.iter().take(12).map(|t| (cell(&t.text), cell(&t.seed_title), t.quiet_days)).collect();
+
+        Facts {
+            notes: seeds.len(),
+            new: seeds.iter().filter(|s| s.created >= cutoff).count(),
+            done: sprouts.iter().filter(|s| s.done).count(),
+            open,
+            overdue,
+            meetings,
+            activity,
+            activity_unit,
+            fields: top(fields, 6),
+            people: top(people, 6),
+            decisions,
+            thorns,
+        }
+    }
+
+    /// The figures in one line, so the Gardener knows what's already shown.
+    fn gist(&self) -> String {
+        format!(
+            "{} notes ({} new), {} to-dos done, {} open ({} overdue), {} decisions, {} friction points",
+            self.notes,
+            self.new,
+            self.done,
+            self.open.len(),
+            self.overdue,
+            self.decisions.len(),
+            self.thorns.len()
+        )
+    }
+
+    fn stats(&self, k: &ReportKind) -> String {
+        let mut rows = vec![format!("Notes: {}", self.notes)];
+        if self.new > 0 && k.days > 1 {
+            rows.push(format!("New: {}", self.new));
+        }
+        if self.meetings > 0 {
+            rows.push(format!("Meetings: {}", self.meetings));
+        }
+        rows.push(format!("To-dos done: {}", self.done));
+        rows.push(format!("Open: {}", self.open.len()));
+        if self.overdue > 0 {
+            rows.push(format!("Overdue: {} !", self.overdue));
+        }
+        if !self.decisions.is_empty() {
+            rows.push(format!("Decisions: {}", self.decisions.len()));
+        }
+        if !self.thorns.is_empty() && matches!(k.key, "risks" | "status" | "weekly") {
+            rows.push(format!("Friction: {} !", self.thorns.len()));
+        }
+        chart("stats", "At a glance", &rows)
+    }
+
+    fn activity(&self) -> String {
+        if self.activity.iter().filter(|b| b.1 > 0).count() < 2 {
+            return String::new();
+        }
+        let title = format!("Notes written, by {}", self.activity_unit);
+        chart("columns", &title, &self.activity.iter().map(|(l, n)| format!("{l}: {n}")).collect::<Vec<_>>())
+    }
+
+    fn split(&self) -> String {
+        if self.done + self.open.len() == 0 {
+            return String::new();
+        }
+        let mut rows = vec![format!("Done: {}", self.done)];
+        let on_time = self.open.len() - self.overdue;
+        rows.push(format!("Open: {on_time}"));
+        if self.overdue > 0 {
+            rows.push(format!("Overdue: {}", self.overdue));
+        }
+        chart("split", "To-dos", &rows)
+    }
+
+    fn bars(title: &str, v: &[(String, usize)]) -> String {
+        if v.len() < 2 {
+            return String::new();
+        }
+        chart("bars", title, &v.iter().map(|(l, n)| format!("{}: {n}", cell(l))).collect::<Vec<_>>())
+    }
+
+    fn todos(&self, n: usize) -> String {
+        if self.open.is_empty() {
+            return String::new();
+        }
+        let mut rows = vec!["To-do | From | Due".to_string()];
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        for s in self.open.iter().take(n) {
+            let due = match &s.due {
+                Some(d) if d.as_str() < today.as_str() => format!("{d} !"),
+                Some(d) => d.clone(),
+                None => "".into(),
+            };
+            rows.push(format!("{} | {} | {due}", cell(&s.text), cell(&s.seed_title)));
+        }
+        let title = if self.open.len() > n { format!("Open to-dos ({} of {})", n, self.open.len()) } else { "Open to-dos".into() };
+        chart("table", &title, &rows)
+    }
+
+    fn decisions(&self, n: usize) -> String {
+        if self.decisions.is_empty() {
+            return String::new();
+        }
+        let mut rows = vec!["Decision | From | Date".to_string()];
+        rows.extend(self.decisions.iter().take(n).map(|(d, t, at)| format!("{d} | {t} | {at}")));
+        chart("table", "Decisions", &rows)
+    }
+
+    fn thorn_table(&self) -> String {
+        if self.thorns.is_empty() {
+            return String::new();
+        }
+        let mut rows = vec!["Friction | From | Quiet".to_string()];
+        rows.extend(self.thorns.iter().map(|(t, s, q)| format!("{t} | {s} | {q}d")));
+        chart("table", "Friction", &rows)
+    }
+}
+
+/// Puts a report together: the short read first, the figures, the
+/// Gardener's sections, then the tables to act on.
+fn compose(k: &ReportKind, f: &Facts, words: &str, seeds: &[Seed], label: &str) -> String {
+    let (gist, rest) = match words.split_once('\n') {
+        Some((first, rest)) if first.contains("In short") => (first.trim().to_string(), rest.trim().to_string()),
+        _ if words.contains("In short") && !words.contains('\n') => (words.to_string(), String::new()),
+        _ => (String::new(), words.to_string()),
+    };
+    let mut out = String::new();
+    if !gist.is_empty() {
+        out.push_str(&gist);
+        out.push_str("\n\n");
+    }
+    if seeds.is_empty() {
+        out.push_str(&format!("Nothing about {label} was written in the last {} days.\n\n", k.days.min(365)));
+    } else {
+        out.push_str(&f.stats(k));
+        let charts = match k.key {
+            "daily" => String::new(),
+            "weekly" => f.activity() + &f.split() + &Facts::bars("Where the work went", &f.fields) + &Facts::bars("Who came up", &f.people),
+            "quarterly" | "brief" => f.activity() + &Facts::bars("Where the work went", &f.fields) + &Facts::bars("Who came up", &f.people),
+            "status" | "risks" => f.split(),
+            "value" => Facts::bars("Where the work went", &f.fields),
+            _ => String::new(),
+        };
+        out.push_str(&charts);
+    }
+    if !rest.is_empty() {
+        out.push_str(&rest);
+        out.push_str("\n\n");
+    } else if words.is_empty() && !seeds.is_empty() {
+        out.push_str("## Notes\n\n");
+        for s in seeds.iter().take(12) {
+            out.push_str(&format!("- {}\n", if s.title.is_empty() { "Untitled seed" } else { &s.title }));
+        }
+        out.push('\n');
+    }
+    let tables = match k.key {
+        "daily" | "weekly" => f.decisions(8) + &f.todos(10),
+        "status" => f.todos(10) + &f.thorn_table(),
+        "risks" => f.thorn_table() + &f.todos(10),
+        "quarterly" | "decisions" => f.decisions(if k.key == "decisions" { 30 } else { 10 }),
+        _ => String::new(),
+    };
+    out.push_str(&tables);
+    out.push_str(&format!("_Written by the Gardener from {} {} about {label}._", seeds.len(), if seeds.len() == 1 { "note" } else { "notes" }));
+    out
+}
+
+// ------------------------------------------------------------ note tools
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolResult {
+    pub title: String,
+    /// Markdown.
+    pub markdown: String,
+    /// Whether it makes sense to add it to the note.
+    pub insertable: bool,
+}
+
+/// One tool on one note. `focus` is selected text, if any.
+pub async fn note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>) -> Result<ToolResult> {
+    let seed = app.load(seed_id)?;
+    // Deterministic first: what your other notes in this bed usually have.
+    let usual = usual_sections(app, &seed)?;
+    if !check(app).await.ok {
+        if tool == "gaps" {
+            return Ok(gaps_by_hand(&usual, &seed));
+        }
+        crate::bail!("This needs the Gardener: start Ollama and try again.");
+    }
+    let a = app.almanac();
+    let body: String = seed.body.chars().take(6000).collect();
+    let focus_line = focus.map(str::trim).filter(|f| !f.is_empty()).map(|f| format!("\nThe author selected this part:\n<<<\n{f}\n>>>\n")).unwrap_or_default();
+    let (title, ask, insertable) = match tool {
+        "questions" => (
+            "Questions to fill in",
+            "List 3 to 6 specific questions the author should answer to make this note complete: missing owners, dates, numbers, decisions, \
+             or vague items. Format as `**Questions to answer**` followed by `- [ ] question` lines. Nothing else."
+                .to_string(),
+            true,
+        ),
+        "explain" => (
+            "Explained",
+            format!(
+                "Explain {} in plain language for someone new: what it means, why it matters, and any jargon or acronyms. \
+                 3 to 6 short bullets. Only use what the note says, and say when something isn't explained in it.",
+                if focus.is_some() { "the selected part" } else { "this note" }
+            ),
+            false,
+        ),
+        "expand" => (
+            "Filled in",
+            "From this note only, fill in a structured section the author can keep: `**Summary:**` one line, `**Owners:**`, `**Dates:**`, \
+             `**Decisions**` bullets, `**Next steps**` as `- [ ]` lines. Write `?` where the note doesn't say. Don't invent anything."
+                .to_string(),
+            true,
+        ),
+        "gaps" => (
+            "What's missing",
+            format!(
+                "This note is a {}. What would a manager or stakeholder usually expect to find in it that's missing? Consider: owner, due date, \
+                 success measure, decision and rationale, risks, cost or savings, who's affected, next step.{} \
+                 List only what's missing, as `- [ ] **Thing:** why it matters` lines (at most 6).",
+                if seed.soil.event.is_some() { "meeting note" } else { "work note" },
+                if usual.is_empty() { String::new() } else { format!(" The author's other notes in this bed usually have: {}.", usual.join(", ")) }
+            ),
+            true,
+        ),
+        "value" => (
+            "Value & savings",
+            "Help the author document the value of this work. Write a `**Value & savings**` section: `- **Saves:**` time or money \
+             (an estimate from the note, marked `(est.)`, or `?`), `- **Who benefits:**`, `- **Risk avoided:**`, `- **How we'll know:**` (a measure). \
+             Use only what the note suggests; put `?` where it doesn't say."
+                .to_string(),
+            true,
+        ),
+        "flowchart" => (
+            "Flowchart",
+            "Turn the process, flow or decision in this note into a flowchart, as JSON. `nodes`: 4 to 12 steps, each with a short id \
+             (a, b, c…), a label of 2 to 6 words, and a kind: start (what kicks it off), step, decision (a yes/no or either/or choice), \
+             question (still open), problem (what's going wrong), or end (the outcome). `edges`: how they connect, from id to id, in order; \
+             a decision has two or more edges out, each with a short label like yes / no. Every node should be connected."
+                .to_string(),
+            true,
+        ),
+        "recap" => (
+            "Recap to send",
+            "Draft a short recap message the author could send to the people involved (Slack or email): one line on what this was, \
+             decisions, action items with owners and dates, and open questions. Friendly, plain, under 150 words."
+                .to_string(),
+            false,
+        ),
+        _ => crate::bail!("Unknown tool."),
+    };
+    let prompt = format!("Today is {}. A note titled “{}”:\n<<<\n{body}\n>>>\n{focus_line}\n{ask}", chrono::Local::now().format("%Y-%m-%d"), seed.title);
+    let mut md = if tool == "flowchart" {
+        // The model gives the steps and how they connect; the diagram is built
+        // here, so it's always valid and always drawn.
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "nodes": { "type": "array", "items": { "type": "object", "properties": {
+                    "id": { "type": "string" }, "label": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["start", "step", "decision", "question", "problem", "end"] } },
+                    "required": ["id", "label", "kind"] } },
+                "edges": { "type": "array", "items": { "type": "object", "properties": {
+                    "from": { "type": "string" }, "to": { "type": "string" }, "label": { "type": "string" } },
+                    "required": ["from", "to"] } }
+            },
+            "required": ["nodes", "edges"]
+        });
+        let v = ollama(app).chat_json(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt, schema).await?;
+        let nodes: Vec<FlowNode> = serde_json::from_value(v["nodes"].clone()).unwrap_or_default();
+        let edges: Vec<FlowEdge> = serde_json::from_value(v["edges"].clone()).unwrap_or_default();
+        if nodes.is_empty() {
+            crate::bail!("The Gardener couldn't find a process in this note to draw.");
+        }
+        format!("```mermaid\n{}\n```", mermaid_flow(&nodes, &edges))
+    } else {
+        ollama(app).chat_text(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt).await?.trim().to_string()
+    };
+    if tool == "gaps" && !usual.is_empty() {
+        let missing = missing_sections(&usual, &seed);
+        if !missing.is_empty() {
+            md = format!("{md}\n\n_Your other notes in this bed usually have: {}._", missing.join(", "));
+        }
+    }
+    Ok(ToolResult { title: title.into(), markdown: md, insertable })
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct FlowNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct FlowEdge {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// A valid Mermaid flowchart from nodes and edges: shapes by kind, colours
+/// by kind, and a straight chain when no edges came back.
+fn mermaid_flow(nodes: &[FlowNode], edges: &[FlowEdge]) -> String {
+    let clean = |s: &str| s.replace(['"', '`'], "'").replace(['[', ']', '{', '}', '|', '<', '>'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut ids: Vec<(String, String)> = vec![]; // (model id, our id)
+    let mut out = vec!["flowchart TD".to_string()];
+    for (i, n) in nodes.iter().take(14).enumerate() {
+        let id = format!("n{i}");
+        let label = clean(&n.label);
+        let label = if label.is_empty() { clean(&n.id) } else { label };
+        let shape = match n.kind.as_str() {
+            "start" | "end" => format!("{id}([\"{label}\"])"),
+            "decision" => format!("{id}{{\"{label}\"}}"),
+            "question" => format!("{id}{{{{\"❓ {label}\"}}}}"),
+            "problem" => format!("{id}[\"⚠️ {label}\"]"),
+            _ => format!("{id}[\"{label}\"]"),
+        };
+        out.push(format!("    {shape}"));
+        let class = match n.kind.as_str() {
+            "start" => "start",
+            "end" => "finish",
+            "decision" => "decision",
+            "question" => "question",
+            "problem" => "problem",
+            _ => "step",
+        };
+        out.push(format!("    class {id} {class}"));
+        ids.push((n.id.trim().to_string(), id));
+    }
+    let find = |x: &str| ids.iter().find(|(m, _)| m.eq_ignore_ascii_case(x.trim())).map(|(_, o)| o.clone());
+    let mut drawn = 0;
+    for e in edges {
+        let (Some(a), Some(b)) = (find(&e.from), find(&e.to)) else { continue };
+        if a == b {
+            continue;
+        }
+        let label = e.label.as_deref().map(clean).filter(|l| !l.is_empty());
+        out.push(match label {
+            Some(l) => format!("    {a} -->|{l}| {b}"),
+            None => format!("    {a} --> {b}"),
+        });
+        drawn += 1;
+    }
+    if drawn == 0 {
+        for w in ids.windows(2) {
+            out.push(format!("    {} --> {}", w[0].1, w[1].1));
+        }
+    }
+    out.push("    classDef start fill:#e3efe4,stroke:#3f7d4e,color:#1f3d27".into());
+    out.push("    classDef finish fill:#3f7d4e,stroke:#2f6b3d,color:#ffffff".into());
+    out.push("    classDef step fill:#f3f1ec,stroke:#9a978e,color:#24231f".into());
+    out.push("    classDef decision fill:#fdf1dc,stroke:#d98a00,color:#5a3a06".into());
+    out.push("    classDef question fill:#e8eefc,stroke:#2d4fa3,color:#1d356f".into());
+    out.push("    classDef problem fill:#fde4e1,stroke:#c0392b,color:#6b1d14".into());
+    out.join("\n")
+}
+
+/// Bold labels and headings most of this bed's other notes have ("Decisions", "Action items").
+fn usual_sections(app: &App, seed: &Seed) -> Result<Vec<String>> {
+    let (Some(p), Some(b)) = (&seed.plot, &seed.bed) else { return Ok(vec![]) };
+    let siblings: Vec<Seed> = app.seeds_in(&format!("{p}/{b}"))?.into_iter().filter(|s| s.id != seed.id).collect();
+    if siblings.len() < 2 {
+        return Ok(vec![]);
+    }
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for s in &siblings {
+        let mut mine = sections(&s.body);
+        mine.sort();
+        mine.dedup();
+        for l in mine {
+            *count.entry(l).or_default() += 1;
+        }
+    }
+    let mut usual: Vec<String> = count.into_iter().filter(|(_, n)| *n * 2 >= siblings.len()).map(|(l, _)| l).collect();
+    usual.sort();
+    Ok(usual)
+}
+
+/// "## Decisions" and "**Action items**" -> ["decisions", "action items"].
+fn sections(body: &str) -> Vec<String> {
+    static LABEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:#{1,4}\s+(.+?)|\*\*([^*]+?):?\*\*:?(?:\s.*)?)\s*$").unwrap());
+    body.lines()
+        .filter_map(|l| LABEL.captures(l.trim()).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().trim_end_matches(':').trim().to_lowercase()))
+        .filter(|l| l.len() <= 30)
+        .collect()
+}
+
+fn missing_sections(usual: &[String], seed: &Seed) -> Vec<String> {
+    let have = sections(&seed.body);
+    usual.iter().filter(|u| !have.contains(u)).cloned().collect()
+}
+
+fn gaps_by_hand(usual: &[String], seed: &Seed) -> ToolResult {
+    let missing = missing_sections(usual, seed);
+    let md = if missing.is_empty() {
+        "Nothing obvious is missing compared with your other notes in this bed.".to_string()
+    } else {
+        missing.iter().map(|m| format!("**{}**\n- ", text::titleize(&text::slugify(m)).replace('-', " "))).collect::<Vec<_>>().join("\n\n")
+    };
+    ToolResult { title: "What your notes here usually have".into(), markdown: md, insertable: !missing.is_empty() }
+}
+
+// ------------------------------------------------------------ suggestions
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowSuggestion {
+    /// "habit" (you usually do it), "expected" (most teams expect it), "remind".
+    pub kind: String,
+    pub message: String,
+    /// The report to write, if any.
+    pub report: Option<String>,
+    pub farmer: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Workflows {
+    pub reports: Vec<ReportKind>,
+    /// Report key -> when you last wrote one.
+    pub last: HashMap<String, String>,
+    pub suggestions: Vec<WorkflowSuggestion>,
+    pub recent: Vec<SeedSummary>,
+}
+
+pub fn workflows(app: &App) -> Result<Workflows> {
+    let (all, _) = app.garden.lock().unwrap_or_else(|p| p.into_inner()).all();
+    let reports: Vec<&Seed> = all.iter().filter(|s| !s.composted && s.markers.iter().any(|m| m == "report")).collect();
+    let mut last: HashMap<String, String> = HashMap::new();
+    for r in &reports {
+        if let Some(k) = r.markers.iter().find_map(|m| m.strip_prefix("report-")) {
+            let e = last.entry(k.to_string()).or_default();
+            if r.created > *e {
+                *e = r.created.clone();
+            }
+        }
+    }
+    let days_since = |iso: &str| chrono::DateTime::parse_from_rfc3339(iso).map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_days()).unwrap_or(9999);
+    let mut suggestions = vec![];
+    let kinds = report_kinds();
+    // You usually write it, but it's overdue.
+    for k in kinds.iter().filter(|k| k.every_days > 0) {
+        let n = reports.iter().filter(|r| r.markers.iter().any(|m| *m == format!("report-{}", k.key))).count();
+        if let Some(when) = last.get(k.key) {
+            let d = days_since(when);
+            if n >= 2 && d > k.every_days + k.every_days / 2 {
+                suggestions.push(WorkflowSuggestion {
+                    kind: "habit".into(),
+                    message: format!("You usually write a {} every {}; the last one was {d} days ago.", k.name.to_lowercase(), if k.every_days == 1 { "day".into() } else { format!("{} days", k.every_days) }),
+                    report: Some(k.key.into()),
+                    farmer: None,
+                });
+            }
+        }
+    }
+    // What most teams expect.
+    let live = app.live_seeds();
+    let active = live.iter().filter(|s| matches!(s.plot.as_deref(), Some("projects" | "shipping"))).count();
+    let decisions = live.iter().filter(|s| s.body.lines().any(|l| crate::threads::classify_line(l) == Some(crate::threads::ThreadKind::Decision))).count();
+    let thorns = app.thorns().map(|t| t.len()).unwrap_or(0);
+    let expect = |key: &str, cond: bool, msg: String, out: &mut Vec<WorkflowSuggestion>| {
+        let stale = last.get(key).is_none_or(|w| days_since(w) > kinds.iter().find(|k| k.key == key).map(|k| k.every_days).unwrap_or(30));
+        if cond && stale {
+            out.push(WorkflowSuggestion { kind: "expected".into(), message: msg, report: Some(key.into()), farmer: None });
+        }
+    };
+    expect("status", active >= 1 || live.len() >= 10, "Most managers expect a regular status update: on track, at risk, and what you need.".into(), &mut suggestions);
+    expect("decisions", decisions >= 2, format!("{decisions} notes record decisions. A decision log keeps them findable when someone asks “why did we…?”"), &mut suggestions);
+    expect("risks", thorns >= 3, format!("{thorns} thorns are open. A risks & blockers summary makes them visible before they bite."), &mut suggestions);
+    expect("value", active >= 1, "Document the value you're delivering: time saved, cost, risk avoided. It's what reviews and budgets ask for.".into(), &mut suggestions);
+    // People you usually meet but haven't lately.
+    if let Ok(f) = app.farmers() {
+        let roster_seeds = &live;
+        for p in f.people.iter().filter(|p| p.meetings >= 3) {
+            let mut dates: Vec<String> = roster_seeds
+                .iter()
+                .filter(|s| s.soil.event.as_ref().is_some_and(|e| e.attendees.iter().any(|a| crate::farmers::norm(&a.name) == crate::farmers::norm(&p.farmer.name))))
+                .map(|s| s.created.clone())
+                .collect();
+            dates.sort();
+            if dates.len() < 3 {
+                continue;
+            }
+            let span = days_since(&dates[0]) - days_since(dates.last().unwrap());
+            let gap = (span / (dates.len() as i64 - 1)).max(1);
+            let since = days_since(dates.last().unwrap());
+            if since > gap * 2 && since >= 7 {
+                suggestions.push(WorkflowSuggestion {
+                    kind: "habit".into(),
+                    message: format!("You usually meet {} about every {gap} days; it's been {since}.", p.farmer.name),
+                    report: None,
+                    farmer: Some(p.farmer.id.clone()),
+                });
+            }
+        }
+    }
+    let mut recent: Vec<&Seed> = reports.clone();
+    recent.sort_by(|a, b| b.created.cmp(&a.created));
+    Ok(Workflows { reports: kinds, last, suggestions, recent: recent.into_iter().take(8).map(summarize).collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_sections_your_notes_usually_have() {
+        let body = "## Decisions\n- ship it\n**Action items**\n- [ ] x\n**Owner:** Sam\n# A very long heading that is clearly not a section label";
+        assert_eq!(sections(body), vec!["decisions", "action items", "owner"]);
+        let seed = Seed { body: "**Decisions**\n- y".into(), ..Default::default() };
+        assert_eq!(missing_sections(&["action items".into(), "decisions".into()], &seed), vec!["action items"]);
+    }
+
+    #[test]
+    fn reports_lead_with_figures_and_keep_words_short() {
+        let k = report_kinds().into_iter().find(|k| k.key == "weekly").unwrap();
+        let words = "# Weekly\n**In short:** Shipped the login fix.\n## Highlights\n- a\n- b\n- c\n- d\n- e\n- f\n## Decisions\n## Next week\n- plan";
+        let words = tidy_words(words);
+        assert!(!words.contains("# Weekly"));
+        assert!(!words.contains("## Decisions"), "an empty section is dropped");
+        assert!(!words.contains("- f"), "bullets are capped");
+        let f = Facts {
+            notes: 3, new: 1, done: 2, open: vec![Sprout { text: "Call Sam".into(), seed_title: "1:1".into(), due: Some("2000-01-01".into()), ..Default::default() }],
+            overdue: 1, meetings: 1, activity: vec![("Mon 1".into(), 1), ("Tue 2".into(), 2)], activity_unit: "day",
+            fields: vec![("Shipping".into(), 2), ("Parked".into(), 1)], people: vec![], decisions: vec![("Use Postgres".into(), "Arch".into(), "2026-12-01".into())], thorns: vec![],
+        };
+        let body = compose(&k, &f, &words, &[Seed { title: "x".into(), ..Default::default() }], "everything");
+        assert!(body.starts_with("**In short:**"));
+        assert!(body.contains("```chart\nstats At a glance\nNotes: 3"));
+        assert!(body.contains("Overdue: 1 !"));
+        assert!(body.contains("```chart\ncolumns Notes written, by day\nMon 1: 1"));
+        assert!(body.contains("```chart\nbars Where the work went\nShipping: 2"));
+        assert!(body.contains("Call Sam | 1:1 | 2000-01-01 !"));
+        assert!(body.contains("Use Postgres | Arch | 2026-12-01"));
+        assert!(body.find("## Highlights").unwrap() < body.find("Decisions\nDecision |").unwrap());
+    }
+
+    #[test]
+    fn flowcharts_are_always_drawable() {
+        let n = |id: &str, label: &str, kind: &str| FlowNode { id: id.into(), label: label.into(), kind: kind.into() };
+        let nodes = vec![n("a", "Paged 6 times", "problem"), n("b", "Can we auto-restart \"cache\"?", "decision"), n("c", "Auto-restart", "step"), n("d", "New rotation", "end")];
+        let edges = vec![FlowEdge { from: "a".into(), to: "b".into(), label: None }, FlowEdge { from: "b".into(), to: "c".into(), label: Some("yes".into()) }, FlowEdge { from: "B".into(), to: "d".into(), label: Some("no".into()) }, FlowEdge { from: "x".into(), to: "a".into(), label: None }];
+        let m = mermaid_flow(&nodes, &edges);
+        assert!(m.starts_with("flowchart TD"));
+        assert!(m.contains("n1{\"Can we auto-restart 'cache'?\"}"), "{m}");
+        assert!(m.contains("n1 -->|yes| n2") && m.contains("n1 -->|no| n3"), "{m}");
+        assert!(!m.contains("x -->"));
+        // no edges: a chain
+        let chain = mermaid_flow(&nodes[..3], &[]);
+        assert!(chain.contains("n0 --> n1") && chain.contains("n1 --> n2"));
+    }
+
+    #[test]
+    fn scopes_round_trip() {
+        let s: Scope = serde_json::from_str(r#"{"kind":"bed","id":"projects/migration"}"#).unwrap();
+        assert!(matches!(s, Scope::Bed(ref k) if k == "projects/migration"));
+        let s: Scope = serde_json::from_str(r#"{"kind":"all"}"#).unwrap();
+        assert!(matches!(s, Scope::All));
+    }
+}

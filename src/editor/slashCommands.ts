@@ -4,6 +4,7 @@
 
 import type { Editor } from "@tiptap/core";
 import { toIsoDate } from "./dates";
+import { FLOWCHART_TEMPLATE, pickFiles } from "./attachments";
 
 export type AppAction = "link-meeting" | "harvest" | "tend" | "compost";
 
@@ -67,6 +68,29 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     icon: "📅",
     run: (e) =>
       e.chain().focus().insertContent([{ type: "date", attrs: { date: toIsoDate(new Date()) } }, { type: "text", text: " " }]).run(),
+  },
+  {
+    id: "flowchart",
+    label: "Flowchart",
+    hint: "A diagram from simple text (Mermaid)",
+    icon: "🔀",
+    run: (e) => e.chain().focus().insertContent({ type: "codeBlock", attrs: { language: "mermaid" }, content: [{ type: "text", text: FLOWCHART_TEMPLATE }] }).run(),
+  },
+  {
+    id: "chart",
+    label: "Chart",
+    hint: "Bars from simple text: label: number",
+    icon: "📊",
+    run: (e) =>
+      e.chain().focus().insertContent({ type: "codeBlock", attrs: { language: "chart" }, content: [{ type: "text", text: "bars My chart\nFirst: 3\nSecond: 5\nThird: 2" }] }).run(),
+  },
+  { id: "attach", label: "Attach a file or picture", hint: "Or paste / drop it into the note", icon: "📎", run: (e) => pickFiles(e) },
+  {
+    id: "thorn",
+    label: "Thorn",
+    hint: "Mark friction: scope creep, a blocker, toil",
+    icon: "🌵",
+    run: (e) => e.chain().focus().insertContent("🌵 ").run(),
   },
   { id: "link-meeting", label: "Link current meeting", hint: "Plant this seed in the meeting's soil", icon: "🔗", run: () => emitAppAction("link-meeting") },
   { id: "tend", label: "Tend this seed", hint: "Ask the Gardener to organize it now", icon: "🪴", run: () => emitAppAction("tend") },

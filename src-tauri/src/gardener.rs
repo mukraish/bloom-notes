@@ -1,6 +1,7 @@
 //! The Gardener: the local LLM (via Ollama) that tends seeds in the
 //! background, writes harvests, and the schedule that runs it and the backup.
 
+use crate::almanac::Task;
 use crate::app::{now, App};
 use crate::error::Result;
 use crate::garden::HARVEST_PLOT;
@@ -12,6 +13,8 @@ use crate::persona::Persona;
 use crate::{secrets, sync, text};
 use chrono::Utc;
 use serde_json::{json, Value};
+use crate::strategy::Strategy;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +24,7 @@ const QUIET_SECS: i64 = 120;
 const EMPTY_SEED_SECS: i64 = 3600;
 const DUPLICATE_SCORE: f32 = 0.95;
 
-fn ollama(app: &App) -> Ollama {
+pub(crate) fn ollama(app: &App) -> Ollama {
     Ollama::new(app.http.clone(), &app.almanac().ollama_url)
 }
 
@@ -29,7 +32,8 @@ pub async fn check(app: &App) -> OllamaCheck {
     let a = app.almanac();
     match ollama(app).models().await {
         Ok(models) => {
-            let missing: Vec<&str> = [a.chat_model.as_str(), a.embed_model.as_str()]
+            let missing: Vec<&str> = a
+                .all_models()
                 .into_iter()
                 .filter(|m| !models.iter().any(|have| have == m || have.split(':').next() == Some(m) || have.trim_end_matches(":latest") == *m))
                 .collect();
@@ -117,6 +121,7 @@ fn discard_empty(app: &App, id: &str) {
 #[derive(Default)]
 struct Findings {
     placement: Option<(String, String, BedMeta)>,
+    title: Option<String>,
     markers: Option<Vec<String>>,
     suggestions: Option<Vec<SuggestedSprout>>,
     vines: Option<Vec<String>>,
@@ -127,7 +132,8 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
     let seed = app.load(id)?;
     let mut f = Findings::default();
 
-    if seed.bed.is_none() {
+    // A kept note with no bed stays on Cuttings, out of the beds.
+    if seed.bed.is_none() && !seed.kept {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
         f.placement = app.place_by_soil(&garden, &seed);
     }
@@ -136,11 +142,12 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
         let a = app.almanac();
         let o = ollama(app);
         if text::plain_text(&seed.body).split_whitespace().count() >= 8 {
-            match classify(app, &o, &a.chat_model, &seed, f.placement.is_none() && seed.bed.is_none()).await {
-                Ok((placement, markers, suggestions)) => {
+            match classify(app, &o, a.model(Task::Quick), &seed, f.placement.is_none() && seed.bed.is_none() && !seed.kept).await {
+                Ok((placement, title, markers, suggestions)) => {
                     if f.placement.is_none() {
                         f.placement = placement;
                     }
+                    f.title = title;
                     f.markers = Some(markers);
                     f.suggestions = Some(suggestions);
                 }
@@ -160,6 +167,11 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
         f.vines = Some(vines.into_iter().map(|v| v.id).collect());
     }
 
+    // One note per title, as in Obsidian: a second "Q1 Priorities" gets told apart.
+    if let Some(t) = f.title.take() {
+        f.title = Some(crate::links::unique_title(&t, &seed, &app.live_seeds()));
+    }
+
     // Apply to the file as it is now: you may have typed more meanwhile.
     if let Some((plot, bed, meta)) = &f.placement {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
@@ -167,11 +179,18 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
             garden.write_bed_meta(plot, bed, meta)?;
         }
     }
-    app.update(id, |s| {
-        if s.bed.is_none() {
+    let renamed = app.update(id, |s| {
+        if s.bed.is_none() && !s.kept {
             if let Some((plot, bed, _)) = &f.placement {
                 s.plot = Some(plot.clone());
                 s.bed = Some(bed.clone());
+            }
+        }
+        // Name it from what it's about, unless you named it yourself.
+        if s.title_from.as_deref() != Some(TITLE_YOURS) {
+            if let Some(t) = &f.title {
+                s.title = t.clone();
+                s.title_from = Some(TITLE_GARDENER.into());
             }
         }
         if let Some(m) = &f.markers {
@@ -189,14 +208,15 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
         s.tended = Some(now());
         Ok(())
     })?;
+    app.follow_rename(id, &seed.title, &renamed.title);
     Ok(())
 }
 
-fn gardener_system(persona: Persona) -> String {
+pub(crate) fn gardener_system(persona: Persona) -> String {
     format!(
         "You are the Gardener inside Bloom Notes, a note-taking app. Notes are called seeds. \
-         Seeds are organized into beds (like folders), and beds are grouped into plots (areas). \
-         You read one seed and return JSON only. Be conservative: prefer existing beds, and never invent facts.\n\n{}",
+         Seeds are organized into a few beds, one per subject. Keep the garden simple: few beds, named after \
+         what the notes are about, never after the kind of note. Return JSON only. Never invent facts.\n\n{}",
         persona.guide().guidance
     )
 }
@@ -207,78 +227,288 @@ async fn classify(
     model: &str,
     seed: &Seed,
     needs_bed: bool,
-) -> Result<(Option<(String, String, BedMeta)>, Vec<String>, Vec<SuggestedSprout>)> {
+) -> Result<(Option<(String, String, BedMeta)>, Option<String>, Vec<String>, Vec<SuggestedSprout>)> {
     let persona = app.almanac().persona;
-    let guide = persona.guide();
     let beds = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
         app.beds_with_meta(&garden)?
     };
-    let bed_list = if beds.is_empty() {
-        "(none yet)".to_string()
-    } else {
-        beds.iter()
-            .map(|(p, b, m)| format!("- {p}/{b}: {}{}", m.title, m.description.as_deref().map(|d| format!(" ({d})")).unwrap_or_default()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    // Only existing beds: new ones come from organizing, which you approve.
+    let choosing = needs_bed && !beds.is_empty();
+    let bed_list = beds
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, m))| format!("{}. {}{}", i + 1, m.title, m.description.as_deref().map(|d| format!(" ({d})")).unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n");
     let meeting = seed.soil.event.as_ref().map(|e| format!("Meeting: {} ({} people)\n", e.title, e.attendees.len() + 1)).unwrap_or_default();
     let body: String = seed.body.chars().take(5000).collect();
     let today = chrono::Local::now().format("%Y-%m-%d (%A)");
     let prompt = format!(
-        "Today is {today}.\n\nExisting beds:\n{bed_list}\n\nSeed title: {}\n{meeting}Seed body (Markdown; `- [ ]` lines are existing sprouts/to-dos):\n<<<\n{body}\n>>>\n\n\
+        "Today is {today}.\n\nSeed title: {}{}\n{meeting}Seed body (Markdown; `- [ ]` lines are existing sprouts/to-dos):\n<<<\n{body}\n>>>\n\n{}\
          Return:\n\
+         - title: a short title, 2 to 7 words, for what the seed is about as a whole: its main subject, decision or purpose, \
+           not just its first line. Use the names of people, projects or tickets when they matter. No quotes, dates or ending punctuation.\n\
          - bed: {}\n\
          - markers: up to 4 short lowercase topic tags (single words or kebab-case).\n\
          - action_items: up to 3 concrete things the author said they or someone must do that are NOT already `- [ ]` lines. Use an ISO date in `due` only if the text gives a date. Empty if none.",
         seed.title,
-        if needs_bed {
-            "the existing bed as \"plot/bed\" if one clearly fits; \"new\" with new_bed filled in if the seed clearly starts a new project or topic; otherwise \"none\"."
+        if seed.title_from.is_none() { " (just its first line)" } else { "" },
+        if choosing { format!("Beds:\n{bed_list}\n\n") } else { String::new() },
+        if choosing {
+            "the number of the bed this seed is mostly about, or 0 if none of them is really the same subject (it then waits to be sorted). A bed that merely shares a word is not a fit."
         } else {
-            "\"none\" (this seed is already placed)."
+            "0."
         },
     );
     let schema = json!({
         "type": "object",
         "properties": {
-            "bed": { "type": "string" },
-            "new_bed": {
-                "type": "object",
-                "properties": {
-                    "plot": { "type": "string", "enum": guide.plots },
-                    "title": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["project", "topic"] },
-                    "description": { "type": "string" }
-                }
-            },
+            "title": { "type": "string" },
+            "bed": { "type": "integer" },
             "markers": { "type": "array", "items": { "type": "string" } },
             "action_items": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "due": { "type": "string" } }, "required": ["text"] } }
         },
-        "required": ["bed", "markers", "action_items"]
+        "required": ["title", "bed", "markers", "action_items"]
     });
     let v = o.chat_json(model, &gardener_system(persona), &prompt, schema).await?;
-    Ok((parse_placement(&v, &beds, needs_bed), parse_markers(&v), parse_actions(&v, &seed.body)))
+    let placement = if choosing { pick_bed(&v["bed"], &beds) } else { None };
+    Ok((placement, parse_title(&v), parse_markers(&v), parse_actions(&v, &seed.body)))
 }
 
-fn parse_placement(v: &Value, beds: &[(String, String, BedMeta)], needs_bed: bool) -> Option<(String, String, BedMeta)> {
+/// A numbered choice from a list: 1-based, 0 or out of range is none.
+fn pick<T: Clone>(v: &Value, list: &[T]) -> Option<T> {
+    let n = v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_end_matches('.').parse().ok()))?;
+    (n >= 1).then(|| list.get(n as usize - 1).cloned()).flatten()
+}
+
+fn pick_bed(v: &Value, beds: &[(String, String, BedMeta)]) -> Option<(String, String, BedMeta)> {
+    pick(v, beds)
+}
+
+// ------------------------------------------------------------------ organizing
+
+/// Names that describe a kind of note, not what it's about.
+const NOT_SUBJECTS: &[&str] = &[
+    "meetings", "meeting", "notes", "note", "tasks", "todos", "to-dos", "ideas", "priorities", "planning", "operations",
+    "personal", "misc", "miscellaneous", "other", "general", "1-1s", "one-on-ones", "projects", "updates", "random", "work",
+];
+
+/// Has the Gardener regroup every seed into a few subjects, laid out by your
+/// strategy. Nothing moves until you apply the plan.
+pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
+    if !check(app).await.ok {
+        crate::bail!("Organizing needs the Gardener: start Ollama and try again.");
+    }
+    let a = app.almanac();
+    let guide = a.strategy.guide();
+    let o = ollama(app);
+    let (seeds, _) = app.garden.lock().unwrap_or_else(|p| p.into_inner()).all();
+    let seeds: Vec<Seed> = seeds.into_iter().filter(|s| !s.composted && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT) && !(s.kept && s.bed.is_none())).collect();
+    let (plants, _, mulch) = app.plants()?;
+    let quiet: HashMap<String, (f32, usize)> = plants.iter().chain(mulch.iter()).map(|p| (p.id.clone(), (p.days_since_edit.min(p.days_since_visit), p.open_sprouts))).collect();
+    let beds_before = {
+        let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
+        app.beds_with_meta(&garden)?.into_iter().filter(|(p, _, _)| p != crate::garden::HARVEST_PLOT).count()
+    };
+    let gist = |s: &Seed| {
+        let first: String = text::plain_text(&s.body).lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join(" · ");
+        format!("{}: {}", if s.title.is_empty() { "Untitled" } else { &s.title }, first.chars().take(120).collect::<String>())
+    };
+    let listing = seeds.iter().map(|s| format!("- {}", gist(s))).collect::<Vec<_>>().join("\n");
+    app.organize.step(&format!("Finding the subjects your {} notes are about", seeds.len()), Some(seeds.len()));
+    app.emit("organize-progress");
+    let want = (seeds.len() as f32 / 4.0).round().clamp(3.0, 7.0) as usize;
+    let per_subject_bucket = guide.buckets.len() > 1 && a.strategy != Strategy::Zettelkasten;
+    let bucket_names: Vec<&str> = guide.buckets.iter().map(|b| b.title).collect();
+    let bucket_help = guide.buckets.iter().map(|b| format!("- {}: {}", b.title, b.description)).collect::<Vec<_>>().join("\n");
+
+    // 1. The subjects.
+    let prompt = format!(
+        "A person's notes:\n{listing}\n\nWhat are the {} to {want} main SUBJECTS these notes are about? A subject is a project, a team, a person or a goal, \
+         named in 1 to 3 words, like 'Platform migration' or 'Hiring'. Not a kind of note: never 'Meetings', 'Ideas', 'Tasks' or 'Priorities'. \
+         For each, also say in one short phrase what it covers.{}",
+        want.saturating_sub(1).max(3),
+        if per_subject_bucket { format!("\n\nThey are organized with {}. For each subject also say which part it belongs in:\n{bucket_help}", guide.name) } else { String::new() },
+    );
+    let mut item = json!({ "type": "object", "properties": { "name": { "type": "string" }, "covers": { "type": "string" } }, "required": ["name", "covers"] });
+    if per_subject_bucket {
+        item["properties"]["part"] = json!({ "type": "string", "enum": bucket_names });
+        item["required"] = json!(["name", "part"]);
+    }
+    let schema = json!({ "type": "object", "properties": { "subjects": { "type": "array", "items": item } }, "required": ["subjects"] });
+    let v = o.chat_json(a.model(Task::Organize), &gardener_system(a.persona), &prompt, schema).await?;
+    let mut subjects: Vec<(String, String)> = vec![]; // (title, bucket slug)
+    let mut covers: Vec<String> = vec![];
+    for s in v["subjects"].as_array().into_iter().flatten() {
+        let name = clean_title(s["name"].as_str().or(s.as_str()).unwrap_or(""), "");
+        let slug = text::slugify(&name);
+        if slug.is_empty() || NOT_SUBJECTS.contains(&slug.as_str()) || subjects.iter().any(|(t, _)| text::slugify(t) == slug) {
+            continue;
+        }
+        let part = s["part"].as_str().unwrap_or("");
+        let bucket = guide.buckets.iter().find(|b| b.title.eq_ignore_ascii_case(part) || b.slug == text::slugify(part)).unwrap_or(&guide.buckets[0]);
+        subjects.push((name, bucket.slug.to_string()));
+        covers.push(s["covers"].as_str().unwrap_or("").trim().to_string());
+        if subjects.len() >= want + 1 {
+            break;
+        }
+    }
+    if subjects.is_empty() {
+        crate::bail!("The Gardener couldn't find subjects in these notes. Try again, or a bigger model.");
+    }
+    if app.organize.cancelled() {
+        crate::bail!("Cancelled.");
+    }
+    app.organize.log(format!("Found {} subjects: {}", subjects.len(), subjects.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(", ")));
+    app.organize.step("Sorting each note into a subject", None);
+    app.organize.sorting_started();
+    app.emit("organize-progress");
+
+    // 2. Each seed picks a subject (and, in a slip-box, whether it's a source).
+    let none = subjects.len() + 1;
+    let options = subjects
+        .iter()
+        .zip(&covers)
+        .enumerate()
+        .map(|(i, ((t, _), c))| if c.is_empty() { format!("{}. {t}", i + 1) } else { format!("{}. {t}: {c}", i + 1) })
+        .chain(std::iter::once(format!("{none}. None of these: it's about something else")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut groups: Vec<PlanGroup> = vec![];
+    let mut unsorted = vec![];
+    for s in &seeds {
+        if app.organize.cancelled() {
+            crate::bail!("Cancelled.");
+        }
+        let body: String = s.body.chars().take(900).collect();
+        let source_q = if a.strategy == Strategy::Zettelkasten { "\n- source: true if the note mostly records what a meeting, doc, talk or article said; false if it's the author's own idea." } else { "" };
+        let prompt = format!(
+            "Note \"{}\":\n<<<\n{body}\n>>>\n\nWhich subject is this note mostly about?\n{options}\n\nReturn:\n- subject: its number.{source_q}",
+            s.title
+        );
+        let mut props = json!({ "subject": { "type": "integer" } });
+        if a.strategy == Strategy::Zettelkasten {
+            props["source"] = json!({ "type": "boolean" });
+        }
+        let schema = json!({ "type": "object", "properties": props, "required": ["subject"] });
+        let from = s.plot.as_ref().zip(s.bed.as_ref()).map(|(p, b)| format!("{p}/{b}"));
+        let ps = PlanSeed { id: s.id.clone(), title: s.title.clone(), from };
+        let chosen = match o.chat_json(a.model(Task::Organize), &gardener_system(a.persona), &prompt, schema).await {
+            Ok(v) => pick(&v["subject"], &subjects).map(|(t, b)| (t, if v["source"] == true { "sources".to_string() } else { b })),
+            Err(e) => {
+                eprintln!("bloom: organize failed for {}: {e}", s.id);
+                None
+            }
+        };
+        let name = if s.title.is_empty() { "Untitled seed" } else { s.title.as_str() };
+        let Some((title, mut bucket)) = chosen else {
+            app.organize.tick(format!("“{name}” → Seedbed (fits no subject)"), ps.from.is_some());
+            app.emit("organize-progress");
+            unsorted.push(ps);
+            continue;
+        };
+        // PARA: a project nobody has touched in a month, with nothing open, is archived.
+        if a.strategy == Strategy::Para && bucket == "projects" && quiet.get(&s.id).is_some_and(|(d, open)| *d >= 30.0 && *open == 0) {
+            bucket = "archive".into();
+        }
+        let bed = text::slugify(&title);
+        let bucket_title = guide.buckets.iter().find(|b| b.slug == bucket).map(|b| b.title).unwrap_or(bucket.as_str());
+        let moved = ps.from.as_deref() != Some(&format!("{bucket}/{bed}"));
+        app.organize.tick(format!("“{name}” → {bucket_title} / {title}{}", if moved { "" } else { " (stays)" }), moved);
+        app.emit("organize-progress");
+        match groups.iter_mut().find(|g| g.plot == bucket && g.bed == bed) {
+            Some(g) => g.seeds.push(ps),
+            None => groups.push(PlanGroup {
+                plot_title: guide.buckets.iter().find(|b| b.slug == bucket).map(|b| b.title.to_string()).unwrap_or_else(|| text::titleize(&bucket)),
+                plot: bucket,
+                bed,
+                title,
+                seeds: vec![ps],
+            }),
+        }
+    }
+    let order = |slug: &str| guide.buckets.iter().position(|b| b.slug == slug).unwrap_or(99);
+    groups.sort_by(|x, y| order(&x.plot).cmp(&order(&y.plot)).then(y.seeds.len().cmp(&x.seeds.len())));
+    let moves = groups.iter().flat_map(|g| g.seeds.iter().map(move |s| (g, s))).filter(|(g, s)| s.from.as_deref() != Some(&format!("{}/{}", g.plot, g.bed))).count()
+        + unsorted.iter().filter(|s| s.from.is_some()).count();
+    Ok(OrganizePlan { strategy: a.strategy, beds_after: groups.len(), groups, unsorted, moves, beds_before })
+}
+
+/// Where the Gardener says a seed belongs. Small models answer loosely
+/// ("Personal", "hiring/backend-engineer", a bed's title instead of its slug),
+/// so match existing beds generously and otherwise plant a new one.
+fn parse_placement(v: &Value, beds: &[(String, String, BedMeta)], needs_bed: bool, seed_title: &str) -> Option<(String, String, BedMeta)> {
     if !needs_bed {
         return None;
     }
-    let choice = v["bed"].as_str()?.trim();
-    if choice == "new" {
-        let nb = &v["new_bed"];
-        let title = nb["title"].as_str()?.trim().to_string();
-        let slug = text::slugify(&title);
-        let plot = text::slugify(nb["plot"].as_str().unwrap_or("topics"));
-        if slug.is_empty() || plot.is_empty() {
-            return None;
+    let mut area = v["area"].as_str().unwrap_or("").trim().to_string();
+    let mut bed = v["bed"].as_str().unwrap_or("").trim().to_string();
+    if let Some((a, b)) = bed.clone().split_once('/') {
+        if area.is_empty() || text::slugify(&area) == text::slugify(a) {
+            area = a.trim().to_string();
         }
-        let kind = if nb["kind"] == "project" { BedKind::Project } else { BedKind::Topic };
-        let description = nb["description"].as_str().map(str::to_string).filter(|d| !d.is_empty());
-        return Some((plot, slug, BedMeta { title, kind, description, person: None, recurring_id: None }));
+        bed = b.trim().to_string();
     }
-    let (plot, bed) = choice.split_once('/')?;
-    beds.iter().find(|(p, b, _)| p == plot && b == bed).cloned()
+    let plot = text::slugify(&area);
+    let mut title = clean_title(&bed, &area);
+    let mut slug = text::slugify(&title);
+
+    let same = |b: &str, m: &BedMeta, slug: &str| b == slug || text::slugify(&m.title) == slug;
+    if !slug.is_empty() {
+        if let Some(found) = beds.iter().find(|(p, b, m)| *p == plot && same(b, m, &slug)) {
+            return Some(found.clone());
+        }
+        // The same subject under another area name: keep it together.
+        if let Some(found) = beds.iter().find(|(_, b, m)| same(b, m, &slug)) {
+            return Some(found.clone());
+        }
+    }
+    // Only an area (or a generic name): name the bed after the seed.
+    if slug.is_empty() || is_generic(&slug) || slug == plot {
+        title = clean_title(&seed_title.split_whitespace().take(4).collect::<Vec<_>>().join(" "), &area);
+        slug = text::slugify(&title);
+    }
+    if slug.is_empty() || plot.is_empty() || is_generic(&slug) || is_generic(&plot) {
+        return None;
+    }
+    let kind = if v["kind"] == "project" { BedKind::Project } else { BedKind::Topic };
+    Some((plot, slug, BedMeta { title, kind, description: None, person: None, recurring_id: None }))
+}
+
+/// "Projects: Data contractor" or "Hiring backend engineer" (in Hiring) -> the subject alone.
+fn clean_title(raw: &str, area: &str) -> String {
+    let mut t = raw.trim().trim_matches(|c: char| c == '"' || c == '\'').trim();
+    if let Some((head, rest)) = t.split_once(':') {
+        if !rest.trim().is_empty() && head.split_whitespace().count() <= 2 {
+            t = rest.trim();
+        }
+    }
+    let lower = t.to_lowercase();
+    let area = area.trim().to_lowercase();
+    if !area.is_empty() && lower.starts_with(&format!("{area} ")) {
+        t = t[area.len()..].trim_start_matches([' ', '-', '/', '·']).trim();
+    }
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// The Gardener's title for a seed, tidied; `None` if it gave nothing usable.
+fn parse_title(v: &Value) -> Option<String> {
+    let t = v["title"].as_str()?.trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#').trim();
+    let t = t.trim_end_matches(['.', '!', ':', ';', ',']).trim();
+    if t.chars().count() < 3 || is_generic(&text::slugify(t)) {
+        return None;
+    }
+    Some(if t.chars().count() > 80 { t.chars().take(79).collect::<String>() + "…" } else { t.to_string() })
+}
+
+/// Names that say what a note looks like, not what it's about.
+fn is_generic(slug: &str) -> bool {
+    matches!(slug, "notes" | "note" | "scratch-pad" | "scratchpad" | "scratch" | "misc" | "miscellaneous" | "general" | "random" | "other" | "untitled" | "seed" | "seeds" | "none" | "new")
 }
 
 fn parse_markers(v: &Value) -> Vec<String> {
@@ -310,6 +540,390 @@ fn parse_actions(v: &Value, body: &str) -> Vec<SuggestedSprout> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ bed summaries
+
+/// Writes (or rewrites) the summary of everything in a bed ("plot/bed") or
+/// the seedbed. Unchanged beds keep their summary unless `force`.
+pub async fn summarize(app: &App, key: &str, force: bool) -> Result<BedSummary> {
+    let seeds = app.seeds_in(key)?;
+    let hash = App::summary_hash(&seeds);
+    let saved = app.index.lock().unwrap_or_else(|p| p.into_inner()).summary(key)?;
+    if force || saved.as_ref().map_or(true, |(_, _, h)| *h != hash) {
+        let text = if seeds.is_empty() {
+            "Nothing here yet.".to_string()
+        } else if check(app).await.ok {
+            match summary_by_llm(app, key, &seeds).await {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("bloom: summary failed: {e}");
+                    summary_by_hand(&seeds)
+                }
+            }
+        } else {
+            summary_by_hand(&seeds)
+        };
+        app.index.lock().unwrap_or_else(|p| p.into_inner()).put_summary(key, &text, &now(), &hash)?;
+    }
+    let (plants, _, mulch) = app.plants()?;
+    let all: Vec<_> = plants.into_iter().chain(mulch).collect();
+    app.bed_summary(key, &all)
+}
+
+async fn summary_by_llm(app: &App, key: &str, seeds: &[Seed]) -> Result<String> {
+    let a = app.almanac();
+    let mut newest: Vec<&Seed> = seeds.iter().collect();
+    newest.sort_by(|x, y| y.updated.cmp(&x.updated));
+    let material: String = newest
+        .iter()
+        .take(15)
+        .map(|s| format!("### {} (edited {})\n{}\n", if s.title.is_empty() { "Untitled" } else { &s.title }, &s.updated[..10.min(s.updated.len())], s.body.chars().take(700).collect::<String>()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = format!(
+        "Today is {}. These are the notes in \"{}\".\n\n{material}\n\n\
+         Write a summary of all of them for their owner, in Markdown, using exactly these parts:\n\
+         **In short:** one sentence on what this is about and where it stands.\n\n\
+         **What's happening**\n- 2 to 5 short bullets: the main threads, with names, tickets and dates where they matter\n\n\
+         **Open threads**\n- unfinished to-dos and open questions (leave this part out if there are none)\n\n\
+         **Decisions**\n- decisions made (leave this part out if there are none)\n\n\
+         Write like a person taking notes: fragments, not full sentences. Use only facts from the notes.",
+        chrono::Local::now().format("%Y-%m-%d"),
+        app.bed_title(key)
+    );
+    let text = ollama(app).chat_text(a.model(Task::Writing), &gardener_system(a.persona), &prompt).await?;
+    Ok(text.trim().to_string())
+}
+
+/// Without the Gardener: what's there and what's open.
+fn summary_by_hand(seeds: &[Seed]) -> String {
+    let mut open = vec![];
+    for s in seeds {
+        for sp in text::sprouts(&s.id, &s.title, None, &s.body).into_iter().filter(|p| !p.done) {
+            open.push(format!("- {}{}", sp.text, sp.due.map(|d| format!(" (due {d})")).unwrap_or_default()));
+        }
+    }
+    let titles: Vec<String> = seeds.iter().take(8).map(|s| format!("- {}", if s.title.is_empty() { "Untitled seed" } else { &s.title })).collect();
+    let mut out = format!("**In short:** {} here.\n\n**What's here**\n{}", if seeds.len() == 1 { "1 seed".into() } else { format!("{} seeds", seeds.len()) }, titles.join("\n"));
+    if !open.is_empty() {
+        out.push_str(&format!("\n\n**Open threads**\n{}", open.into_iter().take(8).collect::<Vec<_>>().join("\n")));
+    }
+    out
+}
+
+/// Rewrites summaries whose fields or beds changed since they were written,
+/// up to `max`. Returns how many it rewrote.
+pub async fn refresh_summaries(app: &App, max: usize) -> usize {
+    let Ok((plants, _, _)) = app.plants() else { return 0 };
+    let mut keys: Vec<String> = plants.iter().filter_map(|p| Some(format!("{}/{}", p.plot.as_ref()?, p.bed.as_ref()?))).collect();
+    // fields too (Shipping, Next Up, …): their summary is on the field page
+    keys.extend(plants.iter().filter_map(|p| p.plot.clone()).filter(|p| p != HARVEST_PLOT));
+    if plants.iter().any(|p| p.bed.is_none()) {
+        keys.push("seedbed".into());
+    }
+    keys.sort();
+    keys.dedup();
+    let mut done = 0;
+    for k in keys {
+        if done >= max {
+            break;
+        }
+        if app.bed_summary(&k, &plants).is_ok_and(|b| b.stale) {
+            let _ = summarize(app, &k, false).await;
+            done += 1;
+        }
+    }
+    done
+}
+
+// ------------------------------------------------------------------ plant labels
+
+static LABELING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Writes a one- or two-word label for seeds that don't have a current one
+/// (it's the sign in front of each plant). Returns how many it labeled.
+pub async fn refresh_labels(app: &App, max: usize) -> usize {
+    use std::sync::atomic::Ordering;
+    if LABELING.swap(true, Ordering::SeqCst) {
+        return 0;
+    }
+    let mut done = 0;
+    if check(app).await.ok {
+        let a = app.almanac();
+        let o = ollama(app);
+        let seeds = app.live_seeds();
+        for s in seeds.iter().filter(|s| !s.body.trim().is_empty() && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT)) {
+            if done >= max {
+                break;
+            }
+            let body: String = s.body.chars().take(1200).collect();
+            let hash = text::content_hash(&format!("{}\n{body}", s.title));
+            let key = format!("label:{}", s.id);
+            let current = app.index.lock().unwrap_or_else(|p| p.into_inner()).summary(&key).ok().flatten();
+            if current.is_some_and(|(_, _, h)| h == hash) {
+                continue;
+            }
+            let prompt = format!(
+                "Note titled \"{}\":\n<<<\n{body}\n>>>\n\nGive it a label of ONE or TWO words naming what it's about, like a sign on a garden plant: \
+                 'Token service', 'Hiring', 'Demo day', 'Q1 roadmap'. A subject, not the kind of note (never 'Meeting', 'Notes', 'Ideas').",
+                s.title
+            );
+            let schema = json!({ "type": "object", "properties": { "label": { "type": "string" } }, "required": ["label"] });
+            let Ok(v) = o.chat_json(a.model(Task::Quick), "You name things in one or two words.", &prompt, schema).await else { continue };
+            let label = clean_label(v["label"].as_str().unwrap_or(""));
+            if label.is_empty() {
+                continue;
+            }
+            let _ = app.index.lock().unwrap_or_else(|p| p.into_inner()).put_summary(&key, &label, &crate::app::now(), &hash);
+            done += 1;
+            if done % 8 == 0 {
+                app.emit("garden-changed");
+            }
+        }
+    }
+    LABELING.store(false, Ordering::SeqCst);
+    if done > 0 {
+        app.emit("garden-changed");
+    }
+    done
+}
+
+/// "**Token Service.**" -> "Token Service"; at most two words, 18 letters.
+fn clean_label(raw: &str) -> String {
+    let words: Vec<&str> = raw.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).take(2).collect();
+    let mut out = words.join(" ");
+    if out.chars().count() > 18 {
+        out = words.first().map(|w| w.chars().take(18).collect()).unwrap_or_default();
+    }
+    let mut c = out.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ scratchpad
+
+/// The scratchpad's pieces: blocks separated by blank lines, with a lone
+/// heading or "label:" line kept with what follows it.
+pub fn scratch_chunks(pad: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut carry = String::new();
+    for block in pad.split("\n\n").map(str::trim).filter(|b| !b.is_empty()) {
+        let joined = if carry.is_empty() { block.to_string() } else { format!("{carry}\n{block}") };
+        let lone_heading = !block.contains('\n') && (block.starts_with('#') || block.ends_with(':'));
+        if lone_heading {
+            carry = joined;
+        } else {
+            out.push(joined);
+            carry.clear();
+        }
+    }
+    if !carry.is_empty() {
+        out.push(carry);
+    }
+    out
+}
+
+/// Suggests where each piece of the scratchpad belongs.
+pub async fn suggest_routes(app: &App, pad: &str) -> Result<Vec<Route>> {
+    let a = app.almanac();
+    let o = ollama(app);
+    let llm = check(app).await.ok;
+    let beds = {
+        let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
+        app.beds_with_meta(&garden)?
+    };
+    let mut out = vec![];
+    for chunk in scratch_chunks(pad).into_iter().take(15) {
+        let near = if llm {
+            match o.embed(&a.embed_model, &chunk).await {
+                Ok(v) => app.index.lock().unwrap_or_else(|p| p.into_inner()).nearest(&v, 4, 0.5)?,
+                Err(_) => vec![],
+            }
+        } else {
+            let words: String = text::plain_text(&chunk).split_whitespace().filter(|w| w.len() > 3).take(6).collect::<Vec<_>>().join(" ");
+            app.index.lock().unwrap_or_else(|p| p.into_inner()).search(&words, 4)?.into_iter().map(|h| crate::model::Vine { id: h.id, title: h.title, bed: h.bed, score: 0.6 }).collect()
+        };
+        let candidates: Vec<RouteCandidate> = near.iter().map(|v| RouteCandidate { id: v.id.clone(), title: v.title.clone(), score: v.score }).collect();
+        let route = if llm {
+            match route_by_llm(app, &o, a.model(Task::Quick), &chunk, &candidates, &beds).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("bloom: routing failed: {e}");
+                    route_by_hand(&chunk, candidates)
+                }
+            }
+        } else {
+            route_by_hand(&chunk, candidates)
+        };
+        out.push(route);
+    }
+    Ok(out)
+}
+
+fn first_words(chunk: &str, n: usize) -> String {
+    let line = text::plain_text(chunk).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let t: Vec<&str> = line.split_whitespace().take(n).collect();
+    t.join(" ")
+}
+
+/// Without the Gardener: join a very close seed, or start a new one in the seedbed.
+fn route_by_hand(chunk: &str, candidates: Vec<RouteCandidate>) -> Route {
+    let best = candidates.first().filter(|c| c.score >= 0.72).cloned();
+    Route {
+        chunk: chunk.to_string(),
+        formatted: chunk.to_string(),
+        action: if best.is_some() { "append" } else { "new" }.into(),
+        seed_id: best.as_ref().map(|b| b.id.clone()),
+        seed_title: best.as_ref().map(|b| b.title.clone()),
+        title: first_words(chunk, 7),
+        plot: None,
+        bed: None,
+        bed_title: None,
+        new_bed: false,
+        reason: match &best {
+            Some(b) => format!("Very close to “{}”.", b.title),
+            None => "Nothing close yet: a new seed for the Gardener to sort.".into(),
+        },
+        candidates,
+        parts: vec![],
+    }
+}
+
+async fn route_by_llm(app: &App, o: &Ollama, model: &str, chunk: &str, candidates: &[RouteCandidate], beds: &[(String, String, BedMeta)]) -> Result<Route> {
+    let seeds: Vec<Seed> = candidates.iter().filter_map(|c| app.load(&c.id).ok()).collect();
+    let listing = if seeds.is_empty() {
+        "(none are close)".to_string()
+    } else {
+        seeds
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let home = match (&s.plot, &s.bed) {
+                    (Some(p), Some(b)) => format!(" (in {p}/{b})"),
+                    _ => String::new(),
+                };
+                format!("{}. “{}”{home}: {}", i + 1, s.title, text::plain_text(&s.body).chars().take(220).collect::<String>().replace('\n', " "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let guide = app.almanac().strategy.guide();
+    let bed_list = if beds.is_empty() {
+        "(none yet)".to_string()
+    } else {
+        beds.iter().map(|(_, _, m)| format!("- {}", m.title)).collect::<Vec<_>>().join("\n")
+    };
+    let parts = guide.buckets.iter().map(|b| format!("- {}: {}", b.title, b.description)).collect::<Vec<_>>().join("\n");
+    let prompt = format!(
+        "Today is {}. The author organizes notes with {}.\n\nA piece of the author's scratchpad:\n<<<\n{chunk}\n>>>\n\nSeeds it might belong to:\n{listing}\n\nExisting beds:\n{bed_list}\n\n\
+         Return:\n\
+         - choice: the number of the seed this piece adds to, only if it's clearly about the same thing; 0 if it should be a new seed.\n\
+         - reason: one short sentence on why.\n\
+         - formatted: the piece rewritten as tidy notes in Markdown, in the author's own words and shorthand. {} \
+           Fix obvious typos. Add nothing that isn't there.\n\
+         - title: for a new seed, 2 to 7 words on what it's about as a whole.\n\
+         - bed: for a new seed, copy an existing bed's name if it's the same subject; otherwise its subject in 1 to 3 words (never a kind of note like Meetings or Ideas).\n\
+         - area: for a new seed, which part of the garden:\n{parts}",
+        chrono::Local::now().format("%Y-%m-%d (%A)"),
+        guide.name,
+        guide.format_rules,
+    );
+    let area_names: Vec<&str> = guide.buckets.iter().map(|b| b.title).collect();
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "choice": { "type": "integer" },
+            "reason": { "type": "string" },
+            "formatted": { "type": "string" },
+            "title": { "type": "string" },
+            "area": { "type": "string", "enum": area_names },
+            "bed": { "type": "string" }
+        },
+        "required": ["choice", "reason", "formatted", "title", "area", "bed"]
+    });
+    let v = o.chat_json(model, &gardener_system(app.almanac().persona), &prompt, schema).await?;
+    Ok(read_route(&v, chunk, candidates, &seeds, beds))
+}
+
+fn read_route(v: &Value, chunk: &str, candidates: &[RouteCandidate], seeds: &[Seed], beds: &[(String, String, BedMeta)]) -> Route {
+    let formatted = v["formatted"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or(chunk).to_string();
+    let reason = v["reason"].as_str().unwrap_or("").trim().to_string();
+    let title = parse_title(v).unwrap_or_else(|| first_words(chunk, 7));
+    let choice = v["choice"].as_i64().unwrap_or(0);
+    if choice >= 1 && (choice as usize) <= seeds.len() {
+        let s = &seeds[choice as usize - 1];
+        return Route {
+            chunk: chunk.to_string(),
+            formatted,
+            action: "append".into(),
+            seed_id: Some(s.id.clone()),
+            seed_title: Some(s.title.clone()),
+            title,
+            plot: s.plot.clone(),
+            bed: s.bed.clone(),
+            bed_title: None,
+            new_bed: false,
+            reason,
+            candidates: candidates.to_vec(),
+            parts: vec![],
+        };
+    }
+    let placement = parse_placement(v, beds, true, &title);
+    let new_bed = placement.as_ref().is_some_and(|(p, b, _)| !beds.iter().any(|(bp, bb, _)| bp == p && bb == b));
+    Route {
+        chunk: chunk.to_string(),
+        formatted,
+        action: "new".into(),
+        seed_id: None,
+        seed_title: None,
+        title,
+        plot: placement.as_ref().map(|(p, _, _)| p.clone()),
+        bed: placement.as_ref().map(|(_, b, _)| b.clone()),
+        bed_title: placement.map(|(_, _, m)| m.title),
+        new_bed,
+        reason,
+        candidates: candidates.to_vec(),
+        parts: vec![],
+    }
+}
+
+// ------------------------------------------------------------------ ask
+
+/// Answers a question from your notes, citing them. Finds notes by meaning
+/// (embeddings) and by words, then has the Gardener answer from those alone.
+pub async fn ask(app: &App, question: &str) -> Result<Answer> {
+    if !check(app).await.ok {
+        crate::bail!("Asking needs the Gardener: start Ollama and try again.");
+    }
+    let a = app.almanac();
+    let o = ollama(app);
+    let mut ids: Vec<String> = vec![];
+    if let Ok(v) = o.embed(&a.embed_model, question).await {
+        ids.extend(app.index.lock().unwrap_or_else(|p| p.into_inner()).nearest(&v, 6, 0.45)?.into_iter().map(|v| v.id));
+    }
+    for h in app.search(question).unwrap_or_default().into_iter().take(4) {
+        if !ids.contains(&h.id) {
+            ids.push(h.id);
+        }
+    }
+    let seeds: Vec<Seed> = ids.iter().filter_map(|id| app.load(id).ok()).filter(|s| !s.composted).take(8).collect();
+    if seeds.is_empty() {
+        return Ok(Answer { answer: "I couldn't find anything in your notes about that.".into(), sources: vec![] });
+    }
+    let material = seeds
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("[{}] {} (edited {})\n{}", i + 1, if s.title.is_empty() { "Untitled" } else { &s.title }, &s.updated[..10.min(s.updated.len())], s.body.chars().take(1800).collect::<String>()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let prompt = format!(
+        "Today is {}. My notes:\n\n{material}\n\nQuestion: {question}\n\n\
+         Answer from these notes only, briefly (a few sentences or bullets). Cite the notes you used like [1] or [2][3]. \
+         If the notes don't answer it, say so and say what's closest.",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    let answer = o.chat_text(a.model(Task::Ask), &gardener_system(a.persona), &prompt).await?.trim().to_string();
+    Ok(Answer { answer, sources: seeds.iter().map(crate::app::summarize).collect() })
 }
 
 // ------------------------------------------------------------------ harvest
@@ -350,7 +964,7 @@ pub async fn harvest(app: &App, days: i64) -> Result<Seed> {
             guide.harvest_voice
         );
         ollama(app)
-            .chat_text(&a.chat_model, &format!("You are the Gardener in Bloom Notes. {}", guide.guidance), &prompt)
+            .chat_text(a.model(Task::Writing), &format!("You are the Gardener in Bloom Notes. {}", guide.guidance), &prompt)
             .await
             .unwrap_or_default()
     } else {
@@ -416,6 +1030,9 @@ pub async fn run_schedule(app: Arc<App>, notify: impl Fn(&str, &str) + Send + 's
     let mut last_tend = std::time::Instant::now();
     let mut last_sync = std::time::Instant::now();
     let mut last_nudge_day = String::new();
+    let mut last_daily = String::new();
+    let mut last_weekly = String::new();
+    let mut last_summaries = String::new();
     // A first pass shortly after launch.
     tokio::time::sleep(Duration::from_secs(20)).await;
     let _ = tend(&app, None).await;
@@ -424,6 +1041,10 @@ pub async fn run_schedule(app: Arc<App>, notify: impl Fn(&str, &str) + Send + 's
         if a.auto_tend && last_tend.elapsed() >= Duration::from_secs(a.tend_every_minutes.max(1) * 60) {
             last_tend = std::time::Instant::now();
             let _ = tend(&app, None).await;
+            if a.auto_summaries {
+                refresh_summaries(&app, 3).await;
+            }
+            refresh_labels(&app, 12).await;
         }
         if a.auto_sync && !a.github_remote.trim().is_empty() && last_sync.elapsed() >= Duration::from_secs(a.sync_every_minutes.max(5) * 60) {
             last_sync = std::time::Instant::now();
@@ -431,12 +1052,55 @@ pub async fn run_schedule(app: Arc<App>, notify: impl Fn(&str, &str) + Send + 's
         }
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let hour: u32 = chrono::Local::now().format("%H").to_string().parse().unwrap_or(0);
+        // Automatic reports: a daily wrap-up at 5pm on weekdays, a weekly summary Friday at 3pm.
+        let weekday = chrono::Local::now().format("%u").to_string().parse::<u32>().unwrap_or(1);
+        if a.auto_daily_report && weekday <= 5 && hour >= 17 && last_daily != today {
+            last_daily = today.clone();
+            if crate::workflows::workflows(&app).is_ok_and(|w| w.last.get("daily").is_none_or(|d| !d.starts_with(&today))) {
+                if let Ok(s) = crate::workflows::report(&app, "daily", crate::workflows::Scope::All).await {
+                    notify("Your daily wrap-up is ready 🌇", &s.title);
+                }
+            }
+        }
+        // Friday from 3pm, or later if the app was closed then (through Monday noon).
+        let since_friday = (weekday + 2) % 7;
+        let week_due = (since_friday == 0 && hour >= 15) || since_friday == 1 || since_friday == 2 || (since_friday == 3 && hour < 12);
+        let friday = (chrono::Local::now().date_naive() - chrono::Duration::days(since_friday as i64)).format("%Y-%m-%d").to_string();
+        if a.auto_weekly_report && week_due && last_weekly != friday {
+            last_weekly = friday.clone();
+            if crate::workflows::workflows(&app).is_ok_and(|w| w.last.get("weekly").is_none_or(|d| d.get(..10).unwrap_or("") < friday.as_str())) {
+                if let Ok(s) = crate::workflows::report(&app, "weekly", crate::workflows::Scope::All).await {
+                    notify("Your weekly summary is ready 🗓️", &s.title);
+                }
+            }
+        }
+        // Each morning: every summary that's out of date, so none waits on you.
+        if a.auto_summaries && today != last_summaries && hour >= 6 {
+            last_summaries = today.clone();
+            let n = refresh_summaries(&app, usize::MAX).await;
+            if n > 0 {
+                eprintln!("bloom: refreshed {n} summaries");
+            }
+        }
         if today != last_nudge_day && hour >= 9 {
             last_nudge_day = today;
-            if let Ok((_, nudges)) = app.plants() {
+            if let Ok((_, nudges, _)) = app.plants() {
                 if let Some(first) = nudges.first() {
                     let more = if nudges.len() > 1 { format!(" (and {} more)", nudges.len() - 1) } else { String::new() };
                     notify("Your garden needs tending 🌱", &format!("{}{more}", first.message));
+                }
+            }
+            // A point to practice today, as a gentle reminder.
+            if let Ok(p) = crate::practice::practice(&app, 3) {
+                if let Some(c) = p.due.first() {
+                    let point: String = text::plain_text(&c.text).chars().take(110).collect();
+                    notify(&format!("Practice: {} 🔁", if c.seed_title.is_empty() { "a reminder" } else { &c.seed_title }), &point);
+                }
+            }
+            if let Ok(threads) = app.loose_threads() {
+                if let Some(t) = threads.first() {
+                    let more = if threads.len() > 1 { format!(" ({} loose threads to review)", threads.len()) } else { String::new() };
+                    notify("Talked about, never actioned 🔦", &format!("“{}” in {}{more}", t.text.chars().take(80).collect::<String>(), t.seed_title));
                 }
             }
         }
@@ -455,17 +1119,129 @@ mod tests {
             "platform-migration".to_string(),
             BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None },
         )];
-        let v = json!({"bed": "projects/platform-migration", "markers": ["Auth", "migration", "auth"], "action_items": [{"text": "Email Diego the plan", "due": "2026-12-19"}, {"text": "post role"}]});
-        assert_eq!(parse_placement(&v, &beds, true).unwrap().1, "platform-migration");
-        assert!(parse_placement(&v, &beds, false).is_none());
+        let v = json!({"area": "projects", "bed": "platform-migration", "markers": ["Auth", "migration", "auth"], "action_items": [{"text": "Email Diego the plan", "due": "2026-12-19"}, {"text": "post role"}]});
+        assert_eq!(parse_placement(&v, &beds, true, "x").unwrap().1, "platform-migration");
+        assert!(parse_placement(&v, &beds, false, "x").is_none());
         assert_eq!(parse_markers(&v), vec!["auth", "migration"]);
         let actions = parse_actions(&v, "- [ ] post role");
         assert_eq!(actions.len(), 1, "already-written sprouts aren't suggested again");
         assert_eq!(actions[0].due.as_deref(), Some("2026-12-19"));
 
-        let new = json!({"bed": "new", "new_bed": {"plot": "projects", "title": "Hiring Q1", "kind": "project"}, "markers": [], "action_items": []});
-        let (plot, slug, meta) = parse_placement(&new, &beds, true).unwrap();
-        assert_eq!((plot.as_str(), slug.as_str(), meta.kind), ("projects", "hiring-q1", BedKind::Project));
-        assert!(parse_placement(&json!({"bed": "nope/missing"}), &beds, true).is_none());
+        let new = json!({"area": "Work", "bed": "Hiring Q1", "kind": "project", "markers": [], "action_items": []});
+        let (plot, slug, meta) = parse_placement(&new, &beds, true, "x").unwrap();
+        assert_eq!((plot.as_str(), slug.as_str(), meta.kind), ("work", "hiring-q1", BedKind::Project));
+    }
+
+    #[test]
+    fn names_areas_and_beds_from_the_subject() {
+        let beds = vec![(
+            "work".to_string(),
+            "platform-migration".to_string(),
+            BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None },
+        )];
+        let place = |area: &str, bed: &str| parse_placement(&json!({"area": area, "bed": bed}), &beds, true, "Vendor contract renewal");
+
+        // Any area the Gardener comes up with, not a fixed list.
+        let (plot, slug, meta) = place("Personal", "Errands").unwrap();
+        assert_eq!((plot.as_str(), slug.as_str(), meta.title.as_str()), ("personal", "errands", "Errands"));
+        // Prefixes repeating the area are dropped.
+        assert_eq!(place("Projects", "Projects: data contractor").unwrap().2.title, "Data contractor");
+        assert_eq!(place("Hiring", "Hiring backend engineer").unwrap().1, "backend-engineer");
+        // A subject that already has a bed goes there.
+        assert_eq!(place("Engineering", "Platform migration").unwrap().0, "work");
+        // A bed's title, or "area/bed" in one field, finds the existing bed.
+        assert_eq!(place("", "work/platform-migration").unwrap().1, "platform-migration");
+        assert_eq!(place("Work", "Platform Migration").unwrap().1, "platform-migration");
+        // Only an area, or a name that describes the format: the bed is named after the seed.
+        assert_eq!(place("Projects", "").unwrap().1, "vendor-contract-renewal");
+        assert_eq!(place("Personal", "Misc").unwrap().2.title, "Vendor contract renewal");
+        assert!(place("Notes", "Scratch pad").is_none());
+    }
+
+    #[test]
+    fn scratchpad_splits_into_pieces_and_routes() {
+        let pad = "call dentist\n\nMigration:\n- token svc blocked\n- ask Jordan\n\n# Ideas\n\ndemo day fridays";
+        assert_eq!(scratch_chunks(pad), vec!["call dentist", "Migration:\n- token svc blocked\n- ask Jordan", "# Ideas\ndemo day fridays"]);
+
+        let beds = vec![("work".to_string(), "platform-migration".to_string(), BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None })];
+        let seed = Seed { id: "m".into(), title: "Migration plan".into(), plot: Some("work".into()), bed: Some("platform-migration".into()), ..Default::default() };
+        let cands = vec![RouteCandidate { id: "m".into(), title: "Migration plan".into(), score: 0.8 }];
+        let r = read_route(&json!({"choice": 1, "reason": "same work", "formatted": "- token svc **blocked**", "title": "x", "area": "", "bed": ""}), "token svc blocked", &cands, &[seed.clone()], &beds);
+        assert_eq!((r.action.as_str(), r.seed_id.as_deref()), ("append", Some("m")));
+        let r = read_route(&json!({"choice": 0, "reason": "", "formatted": "", "title": "Dentist appointment", "area": "Personal", "bed": "Health"}), "call dentist", &cands, &[seed], &beds);
+        assert_eq!((r.action.as_str(), r.plot.as_deref(), r.bed.as_deref(), r.new_bed), ("new", Some("personal"), Some("health"), true));
+        assert_eq!(r.formatted, "call dentist", "falls back to what you wrote");
+        assert_eq!(route_by_hand("lunch w/ sam", vec![]).action, "new");
+    }
+
+    #[test]
+    fn titles_come_tidied() {
+        assert_eq!(parse_title(&json!({"title": "\"Q1 headcount ask for Sarah.\""})).as_deref(), Some("Q1 headcount ask for Sarah"));
+        assert_eq!(parse_title(&json!({"title": "Notes"})), None);
+        assert_eq!(parse_title(&json!({"title": ""})), None);
+        assert_eq!(parse_title(&json!({})), None);
+    }
+}
+
+/// Plans (never applies) an organize on a copy of a real garden:
+/// `BLOOM_TRY_GARDEN=<copy> cargo test try_organize -- --ignored --nocapture`.
+#[cfg(test)]
+mod try_it {
+    use super::*;
+    use crate::almanac::Almanac;
+    use crate::index::Index;
+
+    #[tokio::test]
+    #[ignore]
+    async fn try_organize() {
+        let Ok(path) = std::env::var("BLOOM_TRY_GARDEN") else { return };
+        // BLOOM_TRY_APPLY=topics plans once with that strategy and applies it.
+        if let Ok(which) = std::env::var("BLOOM_TRY_APPLY") {
+            let strategy: Strategy = serde_json::from_value(json!(which)).unwrap();
+            let almanac = Almanac { garden_path: path.clone(), chat_model: "llama3.2:3b".into(), strategy, ..Default::default() };
+            let app = App::new(almanac, Index::in_memory().unwrap()).unwrap();
+            let plan = plan_organize(&app).await.unwrap();
+            for g in &plan.groups {
+                println!("  [{}] {} / {}: {}", g.seeds.len(), g.plot_title, g.title, g.seeds.iter().map(|s| s.title.chars().take(26).collect::<String>()).collect::<Vec<_>>().join(" | "));
+            }
+            println!("  [{}] Seedbed", plan.unsorted.len());
+            println!("moved {}", app.apply_organize(&plan).unwrap());
+            return;
+        }
+        for strategy in [Strategy::Topics, Strategy::Para, Strategy::Gfd] {
+            let almanac = Almanac { garden_path: path.clone(), chat_model: "llama3.2:3b".into(), strategy, ..Default::default() };
+            let app = App::new(almanac, Index::in_memory().unwrap()).unwrap();
+            let plan = plan_organize(&app).await.unwrap();
+            println!("\n=== {:?}: {} beds -> {} beds, {} moves", strategy, plan.beds_before, plan.beds_after, plan.moves);
+            for g in &plan.groups {
+                println!("  [{}] {} / {}: {}", g.seeds.len(), g.plot_title, g.title, g.seeds.iter().map(|s| s.title.chars().take(26).collect::<String>()).collect::<Vec<_>>().join(" | "));
+            }
+            println!("  [{}] Seedbed: {}", plan.unsorted.len(), plan.unsorted.iter().map(|s| s.title.chars().take(26).collect::<String>()).collect::<Vec<_>>().join(" | "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod try_people {
+    use crate::almanac::Almanac;
+    use crate::app::App;
+    use crate::index::Index;
+
+    /// `BLOOM_TRY_GARDEN=<copy> cargo test try_people -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn try_people() {
+        let Ok(path) = std::env::var("BLOOM_TRY_GARDEN") else { return };
+        let app = App::new(Almanac { garden_path: path, ..Default::default() }, Index::in_memory().unwrap()).unwrap();
+        let f = app.farmers().unwrap();
+        for p in &f.people {
+            println!("{:<22} notes {:>2} meetings {:>2} todos {:>2}  {:?}", p.farmer.name, p.notes, p.meetings, p.open_todos, p.farmer.handles);
+        }
+        for m in &f.merges {
+            println!("merge? {} -> {}: {}", m.from, m.into, m.reason);
+        }
+        for t in app.themes().unwrap().iter().take(15) {
+            println!("#{} {} {:?}", t.slug, t.count, t.beds);
+        }
     }
 }

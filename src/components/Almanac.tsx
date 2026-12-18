@@ -1,44 +1,94 @@
 // The Almanac: settings, Roots (connections) and the Gardener's model.
 // Tokens go straight to the OS keychain and are never shown again.
 
+import { forgetStrategy } from "./NoteHelper";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { Almanac as AlmanacT, OllamaCheck, RootStatus } from "../lib/types";
+import { StrategiesView } from "./Strategies";
+import { ModelSettings } from "./ModelSettings";
+import type {
+  Almanac as AlmanacT,
+  OllamaCheck,
+  RootStatus,
+} from "../lib/types";
 
-export function Almanac({ onClose, onSaved }: { onClose: () => void; onSaved: (a: AlmanacT) => void }) {
+interface Props {
+  onClose: () => void;
+  onSaved: (a: AlmanacT) => void;
+  /** Which tab opens first. */
+  tab?: "organize" | "settings";
+  onChanged: () => void;
+  notify: (msg: string) => void;
+}
+
+export function Almanac({
+  onClose,
+  onSaved,
+  tab: firstTab = "organize",
+  onChanged,
+  notify,
+}: Props) {
+  const [tab, setTab] = useState(firstTab);
   const [form, setForm] = useState<AlmanacT | null>(null);
   const [roots, setRoots] = useState<RootStatus | null>(null);
   const [ollama, setOllama] = useState<OllamaCheck | null>(null);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
 
-  const refreshRoots = () => api.rootStatus().then(setRoots).catch(() => undefined);
+  const refreshRoots = () =>
+    api
+      .rootStatus()
+      .then(setRoots)
+      .catch(() => undefined);
 
   useEffect(() => {
     api.getAlmanac().then(setForm);
     refreshRoots();
-    api.checkOllama().then(setOllama).catch(() => undefined);
+    api
+      .checkOllama()
+      .then(setOllama)
+      .catch(() => undefined);
   }, []);
 
   if (!form) return null;
 
-  const set = <K extends keyof AlmanacT>(key: K, value: AlmanacT[K]) => setForm({ ...form, [key]: value });
-  const text = (key: keyof AlmanacT, label: string, placeholder = "", hint?: string) => (
+  const set = <K extends keyof AlmanacT>(key: K, value: AlmanacT[K]) =>
+    setForm({ ...form, [key]: value });
+  const text = (
+    key: keyof AlmanacT,
+    label: string,
+    placeholder = "",
+    hint?: string,
+  ) => (
     <label className="field">
       <span>{label}</span>
-      <input value={String(form[key] ?? "")} placeholder={placeholder} onChange={(e) => set(key, e.target.value as never)} />
+      <input
+        value={String(form[key] ?? "")}
+        placeholder={placeholder}
+        onChange={(e) => set(key, e.target.value as never)}
+      />
       {hint && <small className="muted">{hint}</small>}
     </label>
   );
   const number = (key: keyof AlmanacT, label: string) => (
     <label className="field narrow">
       <span>{label}</span>
-      <input type="number" min={1} value={Number(form[key])} onChange={(e) => set(key, Number(e.target.value) as never)} />
+      <input
+        type="number"
+        min={1}
+        value={Number(form[key])}
+        onChange={(e) => set(key, Number(e.target.value) as never)}
+      />
     </label>
   );
   const check = (key: keyof AlmanacT, label: string) => (
     <label className="toggle">
-      <input type="checkbox" checked={Boolean(form[key])} onChange={(e) => set(key, e.target.checked as never)} /> {label}
+      <input
+        type="checkbox"
+        checked={Boolean(form[key])}
+        onChange={(e) => set(key, e.target.checked as never)}
+      />{" "}
+      {label}
     </label>
   );
   const secret = (name: string, label: string, connected?: boolean) => (
@@ -49,7 +99,9 @@ export function Almanac({ onClose, onSaved }: { onClose: () => void; onSaved: (a
       <input
         type="password"
         value={secrets[name] ?? ""}
-        placeholder={connected ? "•••••••• (leave blank to keep)" : "Paste token"}
+        placeholder={
+          connected ? "•••••••• (leave blank to keep)" : "Paste token"
+        }
         onChange={(e) => setSecrets({ ...secrets, [name]: e.target.value })}
       />
     </label>
@@ -62,10 +114,14 @@ export function Almanac({ onClose, onSaved }: { onClose: () => void; onSaved: (a
       }
       setSecrets({});
       const saved = await api.saveAlmanac(form);
+    forgetStrategy();
       onSaved(saved);
       await refreshRoots();
       setMessage("Saved.");
-      api.checkOllama().then(setOllama).catch(() => undefined);
+      api
+        .checkOllama()
+        .then(setOllama)
+        .catch(() => undefined);
     } catch (e) {
       setMessage(`Couldn't save: ${e}`);
     }
@@ -73,93 +129,259 @@ export function Almanac({ onClose, onSaved }: { onClose: () => void; onSaved: (a
 
   return (
     <div className="overlay" onMouseDown={onClose}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className={`dialog ${tab === "organize" ? "wide" : ""}`}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="dialog-head">
           <h2>📖 Almanac</h2>
-          <button className="ghost" onClick={onClose}>
+          <div className="segmented dialog-tabs">
+            <button
+              className={tab === "organize" ? "on" : ""}
+              onClick={() => setTab("organize")}
+            >
+              🧭 Organize
+            </button>
+            <button
+              className={tab === "settings" ? "on" : ""}
+              onClick={() => setTab("settings")}
+            >
+              ⚙️ Settings
+            </button>
+          </div>
+          <button className="ghost" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
 
-        <div className="dialog-body">
-          <h3>Garden</h3>
-          <label className="field">
-            <span>What kind of garden is this?</span>
-            <select value={form.persona} onChange={(e) => set("persona", e.target.value as AlmanacT["persona"])}>
-              <option value="business">Business: meetings, 1:1s, projects, decisions</option>
-              <option value="life" disabled>
-                Life: journal, workouts, food, events (coming soon)
-              </option>
-            </select>
-            <small className="muted">The Gardener organizes seeds, picks plots and writes harvests to suit this.</small>
-          </label>
-          {text("garden_path", "Garden folder", "~/BloomGarden", "Your seeds live here as Markdown files.")}
-
-          <h3>Gardener (local LLM via Ollama)</h3>
-          <div className={`status-line ${ollama?.ok ? "ok" : "warn"}`}>
-            {ollama ? (ollama.ok ? `● Ollama is running (${ollama.models.length} models)` : `● ${ollama.message}`) : "Checking Ollama…"}
-          </div>
-          {text("ollama_url", "Ollama URL", "http://localhost:11434")}
-          <div className="row">
-            {text("chat_model", "Thinking model", "llama3.1:8b")}
-            {text("embed_model", "Embedding model", "nomic-embed-text")}
-          </div>
-          <div className="row">
-            {check("auto_tend", "Tend automatically")}
-            {number("tend_every_minutes", "Every (minutes)")}
-          </div>
-
-          <h3>Roots: Google Calendar</h3>
-          {text("google_client_id", "OAuth client ID", "….apps.googleusercontent.com", "Create a “Desktop app” OAuth client in Google Cloud Console. See docs/roots.md.")}
-          {secret("google_client_secret", "OAuth client secret")}
-          <div className="row">
-            <button
-              onClick={async () => {
-                setMessage("Finish signing in in your browser…");
-                try {
-                  await save();
-                  await api.connectGoogle();
-                  setMessage("Google Calendar connected.");
-                  refreshRoots();
-                } catch (e) {
-                  setMessage(`Google sign-in failed: ${e}`);
-                }
+        {tab === "organize" ? (
+          <div className="dialog-body">
+            <StrategiesView
+              almanac={form}
+              onAlmanac={(a) => {
+                setForm(a);
+                onSaved(a);
               }}
-            >
-              {roots?.google ? "Reconnect Google" : "Connect Google Calendar"}
-            </button>
-            {roots?.google && <span className="ok">● connected</span>}
+              onChanged={onChanged}
+              notify={notify}
+            />
           </div>
+        ) : (
+          <div className="dialog-body">
+            <h3>Garden</h3>
+            <label className="field">
+              <span>What kind of garden is this?</span>
+              <select
+                value={form.persona}
+                onChange={(e) =>
+                  set("persona", e.target.value as AlmanacT["persona"])
+                }
+              >
+                <option value="business">
+                  Business: meetings, 1:1s, projects, decisions
+                </option>
+                <option value="life" disabled>
+                  Life: journal, workouts, food, events (coming soon)
+                </option>
+              </select>
+              <small className="muted">
+                The Gardener organizes seeds, picks plots and writes harvests to
+                suit this.
+              </small>
+            </label>
+            {text(
+              "garden_path",
+              "Garden folder",
+              "~/BloomGarden",
+              "Your seeds live here as Markdown files.",
+            )}
 
-          <h3>Roots: Jira and Confluence (Atlassian Cloud)</h3>
-          {text("jira_base_url", "Jira URL", "https://your-company.atlassian.net")}
-          {text("jira_email", "Atlassian account email")}
-          {secret("jira_token", "Atlassian API token", roots?.jira)}
-          {text("confluence_base_url", "Confluence URL", "https://your-company.atlassian.net/wiki", "Uses the same email and token unless you save a separate one below.")}
-          {secret("confluence_token", "Confluence API token (optional)", roots?.confluence)}
+            <h3>Gardener (local LLM via Ollama)</h3>
+            <div className={`status-line ${ollama?.ok ? "ok" : "warn"}`}>
+              {ollama
+                ? ollama.ok
+                  ? `● Ollama is running (${ollama.models.length} models)`
+                  : `● ${ollama.message}`
+                : "Checking Ollama…"}
+            </div>
+            {text("ollama_url", "Ollama URL", "http://localhost:11434")}
+            <ModelSettings form={form} set={set} />
+            <div className="row">
+              {check("auto_tend", "Tend automatically")}
+              {number("tend_every_minutes", "Every (minutes)")}
+            </div>
 
-          <h3>Garden backup (GitHub)</h3>
-          {text("github_remote", "Private repo URL", "https://github.com/you/bloom-garden.git")}
-          {secret("github_token", "GitHub token (optional)", roots?.github_token)}
-          <small className="muted">
-            Without a token Bloom uses your normal git sign-in (SSH key or credential helper). A fine-grained token
-            needs “Contents: read and write” on this one repo.
-          </small>
-          <div className="row">
-            {check("auto_sync", "Sync automatically")}
-            {number("sync_every_minutes", "Every (minutes)")}
+            <div className="demo-roots">
+              <div>
+                <strong>Try the roots without accounts</strong>
+                <small className="muted">
+                  Points Calendar, Jira and Confluence at the demo services on this computer (run <code>npm run demo:services</code>). Nothing leaves
+                  your machine. Switch back by clearing the addresses below.
+                </small>
+              </div>
+              <button
+                onClick={async () => {
+                  const demo = "http://127.0.0.1:4590";
+                  const next = {
+                    ...form,
+                    google_client_id: "bloom-demo",
+                    google_base_url: `${demo}/google`,
+                    jira_base_url: demo,
+                    jira_email: "you@example.com",
+                    confluence_base_url: `${demo}/wiki`,
+                  };
+                  try {
+                    await api.setSecret("jira_token", "demo-token");
+                    await api.setSecret("google_client_secret", "demo-secret");
+                    const saved = await api.saveAlmanac(next as AlmanacT);
+                    setForm(saved);
+                    onSaved(saved);
+                    setMessage("Connecting the demo calendar…");
+                    await api.connectGoogle();
+                    setMessage("Demo services connected: Calendar, Jira and Confluence.");
+                    refreshRoots();
+                  } catch (e) {
+                    setMessage(`Couldn't reach the demo services (is npm run demo:services running?): ${e}`);
+                  }
+                }}
+              >
+                Use the demo services
+              </button>
+            </div>
+
+            <h3>Roots: Google Calendar</h3>
+            {text(
+              "google_client_id",
+              "OAuth client ID",
+              "….apps.googleusercontent.com",
+              "Create a “Desktop app” OAuth client in Google Cloud Console. See docs/roots.md.",
+            )}
+            {secret("google_client_secret", "OAuth client secret")}
+            {text("google_base_url", "Google address (leave empty)", "", "Only for the demo services; empty means Google itself.")}
+            <div className="row">
+              <button
+                onClick={async () => {
+                  setMessage("Finish signing in in your browser…");
+                  try {
+                    await save();
+                    await api.connectGoogle();
+                    setMessage("Google Calendar connected.");
+                    refreshRoots();
+                  } catch (e) {
+                    setMessage(`Google sign-in failed: ${e}`);
+                  }
+                }}
+              >
+                {roots?.google ? "Reconnect Google" : "Connect Google Calendar"}
+              </button>
+              {roots?.google && <span className="ok">● connected</span>}
+            </div>
+
+            <h3>Roots: Jira and Confluence (Atlassian Cloud)</h3>
+            {text(
+              "jira_base_url",
+              "Jira URL",
+              "https://your-company.atlassian.net",
+            )}
+            {text("jira_email", "Atlassian account email")}
+            {secret("jira_token", "Atlassian API token", roots?.jira)}
+            {text(
+              "confluence_base_url",
+              "Confluence URL",
+              "https://your-company.atlassian.net/wiki",
+              "Uses the same email and token unless you save a separate one below.",
+            )}
+            {secret(
+              "confluence_token",
+              "Confluence API token (optional)",
+              roots?.confluence,
+            )}
+
+            <h3>Garden backup (GitHub)</h3>
+            {text(
+              "github_remote",
+              "Private repo URL",
+              "https://github.com/you/bloom-garden.git",
+            )}
+            {secret(
+              "github_token",
+              "GitHub token (optional)",
+              roots?.github_token,
+            )}
+            <small className="muted">
+              Without a token Bloom uses your normal git sign-in (SSH key or
+              credential helper). A fine-grained token needs “Contents: read and
+              write” on this one repo.
+            </small>
+            <div className="row">
+              {check("auto_sync", "Sync automatically")}
+              {number("sync_every_minutes", "Every (minutes)")}
+            </div>
+
+            <h3>Typing</h3>
+            {check(
+              "slack_style_bold",
+              "Slack-style formatting: *bold* and _italic_",
+            )}
+            {text(
+              "quick_capture_shortcut",
+              "Quick capture shortcut",
+              "CommandOrControl+Shift+Space",
+            )}
+            <McpSetup />
           </div>
+        )}
 
-          <h3>Typing</h3>
-          {check("slack_style_bold", "Slack-style formatting: *bold* and _italic_")}
-          {text("quick_capture_shortcut", "Quick capture shortcut", "CommandOrControl+Shift+Space")}
-        </div>
-
-        <div className="dialog-foot">
-          <span className="muted">{message}</span>
-          <button onClick={save}>Save</button>
-        </div>
+        {tab === "settings" && (
+          <div className="dialog-foot">
+            <span className="muted">{message}</span>
+            <button onClick={save}>Save</button>
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+/** How to let AI assistants (Claude Desktop, Claude Code…) search your garden. */
+function McpSetup() {
+  const [cmd, setCmd] = useState("");
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    api.mcpCommand().then(setCmd).catch(() => undefined);
+  }, []);
+  if (!cmd) return null;
+  const desktop = JSON.stringify({ mcpServers: { "bloom-notes": { command: cmd, args: ["--mcp"] } } }, null, 2);
+  const code = `claude mcp add bloom-notes -- "${cmd}" --mcp`;
+  const copy = async (what: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopied(what);
+  };
+  return (
+    <fieldset className="mcp-setup">
+      <legend>🔌 Let AI assistants search your garden (MCP)</legend>
+      <p className="muted small-text">
+        Assistants can search notes (with @person, #theme, is:open filters), read them, look up people and to-dos, and add to your
+        Scratchpad. Nothing else is written, and it all stays on this Mac; whatever the assistant reads goes to its model.
+      </p>
+      <div className="mcp-snippet">
+        <div className="chart-head">
+          <strong className="small-text">Claude Code</strong>
+          <button className="ghost small" onClick={() => copy("code", code)}>
+            {copied === "code" ? "Copied" : "Copy"}
+          </button>
+        </div>
+        <pre>{code}</pre>
+      </div>
+      <div className="mcp-snippet">
+        <div className="chart-head">
+          <strong className="small-text">Claude Desktop (claude_desktop_config.json)</strong>
+          <button className="ghost small" onClick={() => copy("desktop", desktop)}>
+            {copied === "desktop" ? "Copied" : "Copy"}
+          </button>
+        </div>
+        <pre>{desktop}</pre>
+      </div>
+    </fieldset>
   );
 }

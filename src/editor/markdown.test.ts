@@ -35,6 +35,11 @@ const cases: Record<string, string> = {
   chipsInTasks: "- [ ] ping [@Diego](person:diego@example.com) on [OPS-7](jira:OPS-7)\n",
   escapes: "2 \\* 3 is not \\`code\\` and snake_case stays\n",
   emoji: "Ship it 🚀\n",
+  image: "Whiteboard ![whiteboard](attachments/2026-12-17-whiteboard-3kq9zt.png) from today\n",
+  file: "Budget: [📎 budget.xlsx](attachments/2026-12-17-budget-7hy2ab.xlsx)\n",
+  diagram: "```mermaid\nflowchart TD\n  A --> B\n```\n",
+  chart: "```chart\nbars Where the work went\nShipping: 6\n```\n",
+  theme: "About [#hiring](theme:hiring) again\n",
 };
 
 describe("markdown round trip", () => {
@@ -74,5 +79,12 @@ describe("dates", () => {
     expect(relativeDateLabel("2026-12-17", wed)).toBe("Tomorrow");
     expect(relativeDateLabel("2026-12-18", wed)).toBe("Fri");
     expect(relativeDateLabel("2027-01-30", wed)).toBe("Jan 30, 2027");
+  });
+});
+
+describe("wikilinks", () => {
+  it("keep [[links]] as plain text, unescaped", () => {
+    const md = "See [[Q1 Priorities]] and [[Hiring#Loop|the loop]].\n";
+    expect(roundTrip(md)).toBe(md);
   });
 });

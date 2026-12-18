@@ -4,6 +4,32 @@ use crate::error::Result;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Ollama answers one request at a time; queue ours here so background work
+/// (labels, tending) waits its turn instead of timing out in Ollama's queue.
+static TURN: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ModelInfo {
+    pub name: String,
+    pub size_gb: f64,
+    /// "3.2B", "9.7B"…
+    pub parameters: String,
+    pub family: String,
+    /// For finding related notes, not for writing.
+    pub embedding: bool,
+    /// A reasoning model (Bloom turns its thinking off, for speed).
+    pub thinking: bool,
+    /// In memory right now.
+    pub loaded: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SpeedTest {
+    pub seconds: f64,
+    pub load_seconds: f64,
+    pub answer: String,
+}
+
 #[derive(Clone)]
 pub struct Ollama {
     http: reqwest::Client,
@@ -37,6 +63,10 @@ impl Ollama {
             "model": model,
             "stream": false,
             "format": schema,
+            // Thinking models (Qwen 3.5, DeepSeek-R1…) would otherwise reason
+            // at length before every answer: many times slower, same result.
+            "think": false,
+            "keep_alive": "30m",
             "options": { "temperature": 0.1 },
             "messages": [
                 { "role": "system", "content": system },
@@ -49,10 +79,19 @@ impl Ollama {
     }
 
     /// Plain Markdown output.
+    /// Prose in Markdown. Small models slip into JSON, so the system prompt
+    /// says not to, and any JSON that comes back anyway is turned into
+    /// Markdown before anyone sees it.
     pub async fn chat_text(&self, model: &str, system: &str, user: &str) -> Result<String> {
+        let system = format!(
+            "{}\n\nAnswer in plain Markdown for a person to read: short sentences, a few bullets where they help. Never JSON, never code fences around the answer.",
+            system.replace(" Return JSON only.", "")
+        );
         let body = json!({
             "model": model,
             "stream": false,
+            "think": false,
+            "keep_alive": "30m",
             "options": { "temperature": 0.3 },
             "messages": [
                 { "role": "system", "content": system },
@@ -60,23 +99,73 @@ impl Ollama {
             ]
         });
         let v = self.post_chat(body).await?;
-        Ok(v["message"]["content"].as_str().unwrap_or_default().trim().to_string())
+        Ok(prose(v["message"]["content"].as_str().unwrap_or_default()))
     }
 
     async fn post_chat(&self, body: Value) -> Result<Value> {
-        let resp = self
-            .http
-            .post(format!("{}/api/chat", self.base))
-            .timeout(Duration::from_secs(300))
-            .json(&body)
-            .send()
-            .await?;
+        let _turn = TURN.lock().await;
+        let model = body["model"].as_str().unwrap_or("the model").to_string();
+        let resp = match self.http.post(format!("{}/api/chat", self.base)).timeout(Duration::from_secs(300)).json(&body).send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => crate::bail!("{model} took over 5 minutes to answer. A smaller model in the Almanac would be faster."),
+            Err(e) if e.is_connect() => crate::bail!("Couldn't reach Ollama. Is it running?"),
+            Err(e) => return Err(e.into()),
+        };
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             crate::bail!("Ollama said {status}: {text}");
         }
         Ok(resp.json().await?)
+    }
+
+    /// Every installed model, with what it can do and whether it's loaded.
+    pub async fn model_infos(&self) -> Result<Vec<ModelInfo>> {
+        let tags: Value = self.http.get(format!("{}/api/tags", self.base)).timeout(Duration::from_secs(5)).send().await?.error_for_status()?.json().await?;
+        let loaded: Vec<String> = match self.http.get(format!("{}/api/ps", self.base)).timeout(Duration::from_secs(5)).send().await {
+            Ok(r) => r.json::<Value>().await.ok().and_then(|v| v["models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).collect())).unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        let mut out = vec![];
+        for m in tags["models"].as_array().into_iter().flatten() {
+            let Some(name) = m["name"].as_str() else { continue };
+            let show: Value = match self.http.post(format!("{}/api/show", self.base)).timeout(Duration::from_secs(5)).json(&json!({ "model": name })).send().await {
+                Ok(r) => r.json().await.unwrap_or(Value::Null),
+                Err(_) => Value::Null,
+            };
+            let capabilities: Vec<String> = show["capabilities"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            out.push(ModelInfo {
+                name: name.to_string(),
+                size_gb: (m["size"].as_f64().unwrap_or(0.0) / 1e9 * 10.0).round() / 10.0,
+                parameters: m["details"]["parameter_size"].as_str().unwrap_or("").to_string(),
+                family: m["details"]["family"].as_str().unwrap_or("").to_string(),
+                embedding: capabilities.iter().any(|c| c == "embedding"),
+                thinking: capabilities.iter().any(|c| c == "thinking"),
+                loaded: loaded.iter().any(|l| l == name),
+            });
+        }
+        out.sort_by(|a, b| a.embedding.cmp(&b.embedding).then(a.size_gb.partial_cmp(&b.size_gb).unwrap_or(std::cmp::Ordering::Equal)));
+        Ok(out)
+    }
+
+    /// How long a model takes for a tiny job, in seconds, and how much of
+    /// that was loading it into memory.
+    pub async fn speed_test(&self, model: &str) -> Result<SpeedTest> {
+        let _turn = TURN.lock().await;
+        let body = json!({
+            "model": model, "stream": false, "think": false, "keep_alive": "30m",
+            "format": { "type": "object", "properties": { "label": { "type": "string" } }, "required": ["label"] },
+            "options": { "temperature": 0.1 },
+            "messages": [{ "role": "user", "content": "Give a one or two word label for a note about migrating the token service to the new platform." }]
+        });
+        let v: Value = match self.http.post(format!("{}/api/chat", self.base)).timeout(Duration::from_secs(300)).json(&body).send().await {
+            Ok(r) => r.error_for_status()?.json().await?,
+            Err(e) if e.is_timeout() => crate::bail!("{model} took over 5 minutes."),
+            Err(e) => return Err(e.into()),
+        };
+        let ns = |k: &str| v[k].as_f64().unwrap_or(0.0) / 1e9;
+        let answer: String = serde_json::from_str::<Value>(v["message"]["content"].as_str().unwrap_or("{}")).ok().and_then(|j| j["label"].as_str().map(str::to_string)).unwrap_or_default();
+        Ok(SpeedTest { seconds: (ns("total_duration") * 10.0).round() / 10.0, load_seconds: (ns("load_duration") * 10.0).round() / 10.0, answer })
     }
 
     pub async fn embed(&self, model: &str, text: &str) -> Result<Vec<f32>> {
@@ -92,5 +181,138 @@ impl Ollama {
             .await?;
         let first = v["embeddings"][0].as_array().ok_or_else(|| crate::error::Error::msg("no embedding returned"))?;
         Ok(first.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect())
+    }
+}
+
+
+/// An answer as Markdown: code fences around the whole answer come off, and
+/// JSON becomes headings and bullets.
+pub fn prose(answer: &str) -> String {
+    let t = answer.trim();
+    let unfenced = t
+        .strip_prefix("```")
+        .and_then(|r| r.split_once('\n'))
+        .and_then(|(_, r)| r.trim_end().strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(t);
+    match serde_json::from_str::<Value>(unfenced) {
+        Ok(v @ (Value::Object(_) | Value::Array(_))) => json_to_markdown(&v),
+        _ if unfenced != t && !unfenced.starts_with(['{', '[']) => unfenced.to_string(),
+        _ => t.to_string(),
+    }
+}
+
+fn label(key: &str) -> String {
+    // camelCase and snake_case keys become words: valueDelivered -> Value delivered
+    let mut out = String::new();
+    for (i, c) in key.replace(['_', '-'], " ").chars().enumerate() {
+        if c.is_uppercase() && i > 0 && !out.ends_with(' ') {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else if i == 0 {
+            out.extend(c.to_uppercase());
+        } else {
+            out.push(c);
+        }
+    }
+    let lower = out.to_lowercase();
+    match lower.as_str() {
+        "ais" | "action items" => "Action items".into(),
+        _ => out,
+    }
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
+        _ => None,
+    }
+}
+
+/// One line for an object in a list: its main field in bold, the rest after.
+fn item_line(o: &serde_json::Map<String, Value>) -> String {
+    const MAIN: [&str; 8] = ["decision", "title", "name", "item", "text", "task", "summary", "risk"];
+    let main_key = MAIN.iter().find(|k| o.contains_key(**k)).map(|k| k.to_string()).or_else(|| o.keys().next().cloned());
+    let main = main_key.as_ref().and_then(|k| scalar(&o[k])).unwrap_or_default();
+    let rest: Vec<String> = o
+        .iter()
+        .filter(|(k, _)| Some(*k) != main_key.as_ref())
+        .filter_map(|(k, v)| {
+            let s = scalar(v).or_else(|| v.as_array().map(|a| a.iter().filter_map(scalar).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()))?;
+            Some(if matches!(k.as_str(), "why" | "reason" | "context" | "details" | "description") { s } else { format!("{}: {s}", label(k).to_lowercase()) })
+        })
+        .collect();
+    if rest.is_empty() { format!("- **{main}**") } else { format!("- **{main}** — {}", rest.join(" · ")) }
+}
+
+fn json_to_markdown(v: &Value) -> String {
+    let mut out: Vec<String> = vec![];
+    fn walk(out: &mut Vec<String>, key: Option<&str>, v: &Value, depth: usize) {
+        match v {
+            Value::Object(o) => {
+                if let Some(k) = key {
+                    out.push(format!("\n{} {}\n", if depth <= 1 { "##" } else { "###" }, label(k)));
+                }
+                for (k, v) in o {
+                    match v {
+                        Value::Object(_) | Value::Array(_) => walk(out, Some(k), v, depth + 1),
+                        _ if matches!(k.as_str(), "in short" | "In short" | "summary" | "inShort" | "in_short") && depth == 0 => {
+                            out.insert(0, format!("**In short:** {}\n", scalar(v).unwrap_or_default()));
+                        }
+                        _ => {
+                            if let Some(s) = scalar(v) {
+                                out.push(format!("**{}:** {s}  ", label(k)));
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Array(a) => {
+                if a.is_empty() {
+                    return;
+                }
+                if let Some(k) = key {
+                    out.push(format!("\n{} {}\n", if depth <= 1 { "##" } else { "###" }, label(k)));
+                }
+                for item in a {
+                    match item {
+                        Value::Object(o) => out.push(item_line(o)),
+                        other => {
+                            if let Some(s) = scalar(other) {
+                                out.push(format!("- {s}"));
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                if let Some(s) = scalar(other) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    walk(&mut out, None, v, 0);
+    out.join("\n").replace("\n\n\n", "\n\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod prose_tests {
+    use super::prose;
+
+    #[test]
+    fn json_answers_become_markdown() {
+        let a = "```json\n{\"valueDelivered\": \"Cutover date confirmed\", \"Decisions\": [{\"decision\": \"Confirm cutover\", \"why\": \"Smooth migration\", \"who\": \"Sarah\", \"when\": \"Dec 19\"}]}\n```";
+        let md = prose(a);
+        assert!(!md.contains('{'), "{md}");
+        assert!(md.contains("**Value delivered:** Cutover date confirmed"), "{md}");
+        assert!(md.contains("## Decisions"), "{md}");
+        assert!(md.contains("- **Confirm cutover** — Smooth migration · who: Sarah · when: Dec 19"), "{md}");
+        assert_eq!(prose("```markdown\n## Done\n- a\n```"), "## Done\n- a");
+        assert_eq!(prose("Plain words."), "Plain words.");
+        let summary = prose("{\"summary\": {\"In short\": \"Roadmap notes\", \"What's happening\": [\"Build fruit stand\"]}}");
+        assert!(summary.contains("Roadmap notes") && summary.contains("- Build fruit stand"), "{summary}");
     }
 }

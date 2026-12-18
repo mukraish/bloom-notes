@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 
 static SPROUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*[-*+] \[)( |x|X)(\] )(.*)$").unwrap());
 static DATE_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\(date:(\d{4}-\d{2}-\d{2})\)").unwrap());
-static CHIP_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\((?:person|bed|jira|date):[^)]*\)").unwrap());
+static CHIP_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\((?:person|bed|jira|date|theme):[^)]*\)").unwrap());
+static THEME_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[#[^\]]*\]\(theme:([^)]+)\)").unwrap());
+static HASHTAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s(,;])#([A-Za-z][\w\-]{1,40})").unwrap());
 static JIRA_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(jira:([A-Z][A-Z0-9]{1,9}-\d+)\)").unwrap());
 static PERSON_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[@([^\]]+)\]\(person:([^)]*)\)").unwrap());
 static BED_CHIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[#[^\]]*\]\(bed:([^)]+)\)").unwrap());
@@ -128,6 +130,36 @@ pub fn people(md: &str) -> Vec<Person> {
         .collect()
 }
 
+/// The note with every chip taken out (for finding plain @mentions and #tags).
+pub fn strip_chips(md: &str) -> String {
+    CHIP_LINK.replace_all(md, "").into_owned()
+}
+
+/// The #themes a note names: theme chips and plain #tags, as slugs.
+pub fn themes(md: &str) -> Vec<String> {
+    let mut out: Vec<String> = THEME_CHIP.captures_iter(md).map(|c| c[1].to_string()).collect();
+    let plain = strip_chips(md);
+    let mut in_code = false;
+    for line in plain.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        }
+        if in_code {
+            continue;
+        }
+        // Not a color like #fff or #a1b2c3.
+        // (Words like #bad or #add are kept: only 3-letter codes with a digit or one repeated letter count.)
+        let is_hex = |t: &str| {
+            t.chars().all(|c| c.is_ascii_hexdigit())
+                && (t.len() == 6 || (t.len() == 3 && (t.chars().any(|c| c.is_ascii_digit()) || t.chars().all(|c| c == t.chars().next().unwrap()))))
+        };
+        out.extend(HASHTAG.captures_iter(line).filter(|c| !is_hex(&c[1])).map(|c| slugify(&c[1])));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+    out
+}
+
 pub fn bed_refs(md: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     BED_CHIP.captures_iter(md).map(|c| c[1].to_string()).filter(|b| seen.insert(b.clone())).collect()
@@ -176,6 +208,32 @@ pub fn confluence_page_id(url: &str) -> Option<String> {
     ID.captures(url).map(|c| c[1].to_string())
 }
 
+/// A word or two saying what a note is, from its title (or first line),
+/// until the Gardener writes a better one.
+pub fn short_label(title: &str, body: &str) -> String {
+    const SKIP: &[&str] = &[
+        "a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "with", "w", "re", "my", "our", "about", "notes", "note", "idea", "random", "quick", "draft",
+        "weekly", "1", "1:1", "meeting", "sync", "call", "chat", "is", "it", "this", "that", "what", "if", "we", "i",
+    ];
+    let source = if title.trim().is_empty() { plain_text(body) } else { title.to_string() };
+    let words: Vec<String> = source
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '·' | ':' | '-' | '+' | ',' | '(' | ')' | '&'))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+        .filter(|w| !w.is_empty() && !SKIP.contains(&w.to_lowercase().as_str()) && !w.chars().all(|c| c.is_ascii_digit()))
+        .take(2)
+        .collect();
+    let mut out = words.join(" ");
+    if out.chars().count() > 16 {
+        out = words.first().cloned().unwrap_or_default();
+    }
+    let out: String = out.chars().take(16).collect();
+    let mut c = out.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => "Note".into(),
+    }
+}
+
 pub fn content_hash(s: &str) -> String {
     let digest = Sha256::digest(s.as_bytes());
     digest.iter().take(12).map(|b| format!("{b:02x}")).collect()
@@ -221,6 +279,20 @@ mod tests {
     fn plain_text_reads_naturally() {
         let p = plain_text(BODY);
         assert!(p.starts_with("Hiring Ask @Sarah Chen about PLAT-12"), "{p}");
+    }
+
+    #[test]
+    fn labels_notes_in_a_word_or_two() {
+        assert_eq!(short_label("1:1 with Sarah: hiring + migration", ""), "Sarah hiring");
+        assert_eq!(short_label("Random idea: weekly demo day", ""), "Demo day");
+        assert_eq!(short_label("", "token svc still blocked"), "Token svc");
+        assert_eq!(short_label("Architecture notes (everything)", ""), "Architecture");
+    }
+
+    #[test]
+    fn finds_themes() {
+        let md = "# Heading\n- cut costs [#Cost savings](theme:cost-savings) #hiring and #Q1\n```\n#not-this\n```\ncolor: #fff";
+        assert_eq!(themes(md), vec!["cost-savings", "hiring", "q1"]);
     }
 
     #[test]

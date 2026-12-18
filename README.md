@@ -15,7 +15,7 @@ your notes are plain Markdown files, and your tokens live in the macOS Keychain.
 | **Seed** | A single note |
 | **Seedbed** | The page you type into, and the area for seeds not sorted yet |
 | **Bed** | A collection of related seeds (a folder): "1:1 · Sarah Chen", "Q1 Planning" |
-| **Plot** | A group of beds: 1:1s, Meetings, Projects, Topics |
+| **Plot** | A group of beds, named by the Gardener from what you write: "Hiring", "Personal", "Platform" |
 | **Soil** | The context a seed was planted in: the meeting, attendees, Jira tickets, Confluence pages |
 | **Roots** | Connections to Google Calendar, Jira and Confluence |
 | **Gardener** | The local LLM that sorts, tags and links your seeds |
@@ -46,7 +46,9 @@ The editor shows rich text, and saves standard Markdown.
 | `:fire:` | 🔥 |
 | `/` | Commands: `/1on1`, `/meeting`, `/sprout`, `/link-meeting`, `/tend`, `/harvest`… |
 | ⌘B ⌘I ⌘⇧X ⌘K | Bold, italic, strikethrough, link |
-| ⌘N, ⌘P, ⌘, | New seed, Forage, Almanac |
+| ⌘N, ⌘O, ⌘P, ⌘⇧F, ⌘⇧D, ⌘, | New seed, open a note by name, command palette, Forage (search & ask), today's daily note, Almanac |
+| ⌘[ / ⌘] | Back / forward (also the ← → at the top, and your mouse's side buttons) |
+| `[[` | Link another note (Obsidian-style); backlinks show under each note |
 | ⌘⇧Space (anywhere) | Quick capture: opens a new seed from any app |
 
 Chips are stored as ordinary Markdown links, so files read fine on GitHub:
@@ -61,7 +63,9 @@ Chips are stored as ordinary Markdown links, so files read fine on GitHub:
    under **Meetings**. The **Today** page lists today's meetings with a
    "Take notes" button for each.
 2. **A couple of minutes after you stop typing**, the Gardener tends the
-   seed: it picks a bed for unsorted seeds (preferring existing ones), adds
+   seed: it files every unsorted seed, reusing a bed that fits or naming a
+   new bed and plot after what the seed is about (there are no fixed
+   categories; rename or move them whenever you like). It adds
    markers, suggests sprouts for to-dos you mentioned but didn't check off,
    and grows vines to related seeds using embeddings.
 3. **Your edits always win.** The Gardener only changes its own fields

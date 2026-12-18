@@ -4,7 +4,7 @@
 //! hash of the content, so they are only recomputed when a seed changes.
 
 use crate::error::Result;
-use crate::model::{Person, SearchHit, Seed, Sprout, Vine};
+use crate::model::{DayActivity, Person, SearchHit, Seed, Sprout, Usage, Vine};
 use crate::text;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -32,7 +32,20 @@ CREATE TABLE IF NOT EXISTS people (
 CREATE TABLE IF NOT EXISTS snoozes (id TEXT PRIMARY KEY, until TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visits (id TEXT PRIMARY KEY, last_visited TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jira_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched INTEGER NOT NULL);
+-- Attention, by seed and local day: visits, search appearances, active seconds.
+-- Kept across rebuilds: it isn't in the files.
+CREATE TABLE IF NOT EXISTS activity (
+  id TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, amount REAL NOT NULL,
+  PRIMARY KEY (id, kind, day)
+);
+CREATE TABLE IF NOT EXISTS summaries (key TEXT PRIMARY KEY, text TEXT NOT NULL, generated TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reviews (key TEXT PRIMARY KEY, status TEXT NOT NULL, until TEXT);
+CREATE TABLE IF NOT EXISTS practice (key TEXT PRIMARY KEY, due TEXT NOT NULL, interval INTEGER NOT NULL, streak INTEGER NOT NULL, last TEXT, retired INTEGER NOT NULL DEFAULT 0);
 "#;
+
+pub const VISIT: &str = "visit";
+pub const SEARCH: &str = "search";
+pub const ACTIVE_SECS: &str = "active";
 
 impl Index {
     pub fn open(path: &Path) -> Result<Index> {
@@ -45,7 +58,7 @@ impl Index {
         Ok(Index { db })
     }
 
-    #[cfg(test)]
+    /// A throwaway index (tests, and the MCP server, which reads the files itself).
     pub fn in_memory() -> Result<Index> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
@@ -175,6 +188,33 @@ impl Index {
         Ok(())
     }
 
+    /// For every seed, the others closely related to it (cosine >= `min_score`), strongest first.
+    pub fn related(&self, min_score: f32) -> Result<std::collections::HashMap<String, Vec<(String, f32)>>> {
+        let mut stmt = self.db.prepare(
+            "SELECT e.id, e.vector FROM embeddings e JOIN seeds s ON s.id = e.id
+             WHERE s.composted = 0 AND (s.plot IS NULL OR s.plot != 'harvests')",
+        )?;
+        let all: Vec<(String, Vec<f32>)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, to_vec(&r.get::<_, Vec<u8>>(1)?))))?
+            .filter_map(|r| r.ok())
+            .collect();
+        let mut related: std::collections::HashMap<String, Vec<(String, f32)>> = std::collections::HashMap::new();
+        for (i, (a, va)) in all.iter().enumerate() {
+            for (b, vb) in &all[i + 1..] {
+                // Vectors from different embedding models can't be compared.
+                let score = if va.len() == vb.len() { cosine(va, vb) } else { 0.0 };
+                if score >= min_score {
+                    related.entry(a.clone()).or_default().push((b.clone(), score));
+                    related.entry(b.clone()).or_default().push((a.clone(), score));
+                }
+            }
+        }
+        for v in related.values_mut() {
+            v.sort_by(|x, y| y.1.total_cmp(&x.1));
+        }
+        Ok(related)
+    }
+
     /// The seeds whose embeddings are closest to this one's (cosine similarity).
     pub fn similar(&self, id: &str, limit: usize, min_score: f32) -> Result<Vec<Vine>> {
         let Some(target) = self.vector(id)? else { return Ok(vec![]) };
@@ -250,6 +290,164 @@ impl Index {
             params![key, json, chrono::Utc::now().timestamp()],
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ attention
+
+    pub fn record_activity(&self, id: &str, kind: &str, amount: f32) -> Result<()> {
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        self.db.execute(
+            "INSERT INTO activity (id, kind, day, amount) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id, kind, day) DO UPDATE SET amount = amount + excluded.amount",
+            params![id, kind, day, amount],
+        )?;
+        Ok(())
+    }
+
+    /// Each seed's attention: last 7 days, last 30 days and all time.
+    pub fn usage(&self) -> Result<std::collections::HashMap<String, Usage>> {
+        let today = chrono::Local::now().date_naive();
+        let d7 = (today - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
+        let d30 = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
+        let mut stmt = self.db.prepare(
+            "SELECT id, kind,
+                    COALESCE(SUM(CASE WHEN day >= ?1 THEN amount END), 0),
+                    COALESCE(SUM(CASE WHEN day >= ?2 THEN amount END), 0),
+                    SUM(amount), MAX(day)
+             FROM activity GROUP BY id, kind",
+        )?;
+        let rows = stmt.query_map(params![d7, d30], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)? as f32, r.get::<_, f64>(3)? as f32, r.get::<_, f64>(4)? as f32, r.get::<_, String>(5)?))
+        })?;
+        let mut out: std::collections::HashMap<String, Usage> = std::collections::HashMap::new();
+        for row in rows {
+            let (id, kind, week, month, all, last) = row?;
+            let u = out.entry(id).or_default();
+            match kind.as_str() {
+                VISIT => {
+                    u.visits_7d = week;
+                    u.visits_30d = month;
+                    u.visits_all = all;
+                }
+                SEARCH => {
+                    u.searches_7d = week;
+                    u.searches_all = all;
+                }
+                ACTIVE_SECS => {
+                    u.active_mins_7d = week / 60.0;
+                    u.active_mins_all = all / 60.0;
+                }
+                _ => {}
+            }
+            if Some(&last) > u.last_active.as_ref() {
+                u.last_active = Some(last);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The whole garden's attention, day by day, for the last `days` days.
+    pub fn activity_by_day(&self, days: i64) -> Result<Vec<DayActivity>> {
+        let today = chrono::Local::now().date_naive();
+        let mut out: Vec<DayActivity> = (0..days)
+            .rev()
+            .map(|i| DayActivity { day: (today - chrono::Duration::days(i)).format("%Y-%m-%d").to_string(), ..Default::default() })
+            .collect();
+        let mut stmt = self.db.prepare("SELECT day, kind, SUM(amount) FROM activity WHERE day >= ?1 GROUP BY day, kind")?;
+        let rows = stmt.query_map([&out[0].day], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)? as f32)))?;
+        for row in rows {
+            let (day, kind, amount) = row?;
+            if let Some(d) = out.iter_mut().find(|d| d.day == day) {
+                match kind.as_str() {
+                    VISIT => d.visits += amount,
+                    SEARCH => d.searches += amount,
+                    ACTIVE_SECS => d.active_mins += amount / 60.0,
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------ practice
+
+    /// Each practice card's schedule: key -> (due, interval days, streak, retired).
+    pub fn practice_states(&self) -> Result<std::collections::HashMap<String, (String, i64, i64, bool)>> {
+        let mut stmt = self.db.prepare("SELECT key, due, interval, streak, retired FROM practice")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0))))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn set_practice(&self, key: &str, due: &str, interval: i64, streak: i64, retired: bool) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO practice (key, due, interval, streak, last, retired) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![key, due, interval, streak, chrono::Local::now().format("%Y-%m-%d").to_string(), retired as i64],
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ plant labels
+
+    /// The Gardener's one- or two-word label for each seed (kept in the summaries table).
+    pub fn labels(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut stmt = self.db.prepare("SELECT key, text FROM summaries WHERE key LIKE 'label:%'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.filter_map(|r| r.ok()).map(|(k, t)| (k.trim_start_matches("label:").to_string(), t)).collect())
+    }
+
+    // ------------------------------------------------------------ bed summaries
+
+    /// A saved summary: (text, generated, hash of what it summarized).
+    pub fn summary(&self, key: &str) -> Result<Option<(String, String, String)>> {
+        Ok(self
+            .db
+            .query_row("SELECT text, generated, hash FROM summaries WHERE key = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?
+            // older summaries a small model wrote as JSON read as words
+            .map(|(t, g, h): (String, String, String)| (if key.starts_with("label:") { t } else { crate::ollama::prose(&t) }, g, h)))
+    }
+
+    pub fn put_summary(&self, key: &str, text: &str, generated: &str, hash: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO summaries (key, text, generated, hash) VALUES (?1, ?2, ?3, ?4)", params![key, text, generated, hash])?;
+        Ok(())
+    }
+
+    /// Seeds you spent active time on, on a given day (YYYY-MM-DD).
+    pub fn active_on(&self, day: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("SELECT DISTINCT id FROM activity WHERE day = ?1 AND (kind = ?2 OR kind = ?3)")?;
+        let rows = stmt.query_map(params![day, ACTIVE_SECS, VISIT], |r| r.get::<_, String>(0))?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// What you did with each loose thread: key -> (status, snoozed until).
+    pub fn reviews(&self) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+        let mut stmt = self.db.prepare("SELECT key, status, until FROM reviews")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn set_review(&self, key: &str, status: &str, until: Option<&str>) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO reviews (key, status, until) VALUES (?1, ?2, ?3)", params![key, status, until])?;
+        Ok(())
+    }
+
+    /// The seeds whose embeddings are closest to a vector (for text that isn't a seed yet).
+    pub fn nearest(&self, target: &[f32], limit: usize, min_score: f32) -> Result<Vec<Vine>> {
+        let mut stmt = self.db.prepare(
+            "SELECT e.id, e.vector, s.title, s.bed FROM embeddings e JOIN seeds s ON s.id = e.id
+             WHERE s.composted = 0 AND (s.plot IS NULL OR s.plot != 'harvests')",
+        )?;
+        let mut vines: Vec<Vine> = stmt
+            .query_map([], |r| {
+                let v = to_vec(&r.get::<_, Vec<u8>>(1)?);
+                Ok(Vine { id: r.get(0)?, title: r.get(2)?, bed: r.get(3)?, score: if v.len() == target.len() { cosine(target, &v) } else { 0.0 } })
+            })?
+            .filter_map(|r| r.ok())
+            .filter(|v| v.score >= min_score)
+            .collect();
+        vines.sort_by(|a, b| b.score.total_cmp(&a.score));
+        vines.truncate(limit);
+        Ok(vines)
     }
 
     // ------------------------------------------------------------ visits (sunlight)
@@ -375,6 +573,22 @@ mod tests {
             body: body.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn counts_attention_by_day() {
+        let ix = Index::in_memory().unwrap();
+        ix.record_activity("a", VISIT, 1.0).unwrap();
+        ix.record_activity("a", VISIT, 1.0).unwrap();
+        ix.record_activity("a", SEARCH, 1.0).unwrap();
+        ix.record_activity("a", ACTIVE_SECS, 300.0).unwrap();
+        let u = &ix.usage().unwrap()["a"];
+        assert_eq!((u.visits_7d, u.visits_all, u.searches_7d, u.active_mins_7d), (2.0, 2.0, 1.0, 5.0));
+        let days = ix.activity_by_day(14).unwrap();
+        assert_eq!(days.len(), 14);
+        assert_eq!(days.last().unwrap().visits, 2.0);
+        ix.put_summary("p/b", "hi", "now", "h").unwrap();
+        assert_eq!(ix.summary("p/b").unwrap().unwrap().0, "hi");
     }
 
     #[test]
