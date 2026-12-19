@@ -1,12 +1,45 @@
 # 🌼 Bloom Notes
 
-A low-friction scratch pad for your workday. Open it, type, close it. A local
-LLM, the **Gardener**, organizes what you wrote: it files meeting notes under
+A low-friction scratch pad for your workday. Open it, type, close it. An AI,
+the **Gardener**, organizes what you wrote: it files meeting notes under
 the right 1:1 or meeting, links related notes, spots the to-dos you didn't
 write down, and backs everything up to your private GitHub repo.
 
-Everything stays on your Mac. The Gardener runs on [Ollama](https://ollama.com),
-your notes are plain Markdown files, and your tokens live in the macOS Keychain.
+Your notes are plain Markdown files on your Mac, and your keys live in the
+macOS Keychain. By default the Gardener runs on your Mac too, with
+[Ollama](https://ollama.com), so nothing you write leaves it. You can choose
+Claude, ChatGPT or another service instead.
+
+## Install
+
+**1. Get the app.** Download the `.dmg` from the
+[latest release](https://github.com/mukraish/bloom-notes/releases/latest), open
+it, and drag **Bloom Notes** to **Applications**. There is nothing else to
+install: no npm, Node or Rust.
+
+**2. Open it.** macOS blocks it the first time, because it isn't signed with an
+Apple Developer ID. Go to **System Settings → Privacy & Security**, scroll
+down, and choose **Open Anyway**.
+
+**3. Pick the Gardener's AI.** Bloom asks when it first opens:
+
+| | What you need | Where your notes go |
+|---|---|---|
+| **On this Mac** (Ollama) | [Install Ollama](https://ollama.com/download), then run the two commands below | Nowhere |
+| **Claude, ChatGPT or another service** | An API key from that service, which bills you for use | The notes being worked on are sent to it |
+
+```bash
+ollama pull qwen3.5:9b
+ollama pull nomic-embed-text
+```
+
+Bloom also works with no AI: you can write, search and track to-dos, and add
+one later.
+
+Runs on Apple Silicon and Intel Macs with macOS 12 or later. Transcribing
+meetings on your Mac needs macOS 26. The
+[setup guide](docs/setup.md) has the details, how to build it yourself, and how
+to connect GitHub, Google Calendar, Jira and Confluence.
 
 ## The vocabulary
 
@@ -165,15 +198,9 @@ The search index (`~/Library/Application Support/bloom-notes/index.sqlite3`)
 is a cache rebuilt from these files, so it is never backed up. Settings are in
 `~/Library/Application Support/bloom-notes/almanac.toml`.
 
-## Setup
-
-See **[docs/setup.md](docs/setup.md)** for:
-1. installing and building the app;
-2. installing Ollama and the two models;
-3. the GitHub backup repo;
-4. connecting Google Calendar, Jira and Confluence.
-
 ## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are tested and released.
 
 ```bash
 npm install

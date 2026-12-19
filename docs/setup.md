@@ -1,64 +1,90 @@
 # Setting up Bloom Notes on a Mac
 
-## 1. Build and install the app
+## 1. Install the app
 
-You need the Xcode command-line tools, Rust and Node 20 or newer.
+### Download it (recommended)
+
+1. Download the `.dmg` from the
+   [latest release](https://github.com/mukraish/bloom-notes/releases/latest).
+2. Open it and drag **Bloom Notes** to **Applications**.
+3. Open Bloom Notes. macOS blocks it the first time, because it isn't signed
+   with an Apple Developer ID. Go to **System Settings → Privacy & Security**,
+   scroll down, and choose **Open Anyway**. Each new version asks once more.
+
+The app is complete: you don't need npm, Node, Rust or Xcode. To update,
+download the new version and replace the old one. Your notes and settings are
+stored outside the app, so they stay.
+
+### Or build it yourself
+
+You need the Xcode 26 command-line tools, Rust, and Node 22 or newer:
 
 ```bash
 xcode-select --install
-```
-
-```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-```bash
 brew install node
 ```
 
-Then, from this repo:
+Then:
 
 ```bash
-npm install
+git clone https://github.com/mukraish/bloom-notes.git
+cd bloom-notes
+npm ci
+npm run tauri build -- --bundles app,dmg
 ```
 
-```bash
-npm run tauri build
-```
-
-The app is at `src-tauri/target/release/bundle/macos/Bloom Notes.app`, with a
-`.dmg` next to it in `bundle/dmg/`. Drag it to Applications.
-
-You can also download a build from GitHub instead: the **Build macOS app**
-workflow (Actions tab → Build macOS app → Run workflow) produces a `.dmg`.
-Builds aren't signed, so the first time you open the app, right-click it and
-choose **Open**. Signing and notarizing for other people needs an Apple
-Developer account.
+The app is in `src-tauri/target/release/bundle/macos/`, and the `.dmg` in
+`bundle/dmg/`. An app you built on your own Mac opens without the warning.
 
 Bloom keeps running in the menu bar when you close its window, so the Gardener
 and backups keep working. Quit from the 🌼 menu bar icon.
 
-## 2. The Gardener (Ollama)
+## 2. Choose the Gardener's AI
 
-Install Ollama from [ollama.com](https://ollama.com) and open it once. Then
-pull the two models Bloom uses by default:
+Bloom asks when it first opens. Change it any time in **Almanac (⌘,) →
+Settings**, or go through the questions again with **Help → Set up Bloom…**.
 
-```bash
-ollama pull llama3.1:8b
-```
+### On this Mac, with Ollama (private and free)
 
-```bash
-ollama pull nomic-embed-text
-```
+Nothing you write leaves your Mac. It's best with 16 GB of memory or more; the
+two models take about 8 GB of disk.
 
-The Almanac shows a green dot once Ollama is running with both models. Any
-chat model with JSON output works; on a 16 GB Mac a 7–8B model is a good fit,
-and with 32 GB or more you can try a 14B model for better sorting. Change the
-model names in the Almanac.
+1. Install [Ollama](https://ollama.com/download) and open it once.
+2. In Terminal, download a chat model, and the small model that finds related
+   notes:
 
-Without Ollama, Bloom still works: meeting notes are still filed by the
-calendar, and the Garden view and nudges still work. Tags, vines, suggested
-sprouts and written harvests need the Gardener.
+   ```bash
+   ollama pull qwen3.5:9b
+   ollama pull nomic-embed-text
+   ```
+3. In the Almanac, choose **On this Mac (Ollama)**, and check that it lists
+   both models. The bar at the bottom of Bloom says if the Gardener is offline.
+
+With 8 GB of memory, try `llama3.2:3b` as the chat model: it's lighter, and
+less careful. Any chat model in Ollama can be picked in the Almanac.
+
+### With Claude, ChatGPT or another service
+
+This is faster on older Macs, and there's nothing to download. The notes being
+worked on are sent to that company, and it bills you for use. A Claude or
+ChatGPT subscription is separate from an API key.
+
+1. Create an API key:
+   - **Claude**: [platform.claude.com](https://platform.claude.com)
+   - **ChatGPT**: [platform.openai.com](https://platform.openai.com)
+   - **Another**: any server with an OpenAI-style API, such as OpenRouter or
+     one your company runs. You need its address too.
+2. In **Almanac → Settings**, choose the service, paste the key, and pick a
+   model. The key is kept in your Mac's Keychain, never in a file.
+
+Related notes are always found by `nomic-embed-text` in Ollama. Without Ollama
+everything else works, but notes aren't matched by meaning.
+
+### With no AI
+
+Writing, search, to-dos, the calendar and the Garden view still work. Sorting,
+tags, suggestions and summaries need the Gardener.
 
 ## 3. GitHub backup
 

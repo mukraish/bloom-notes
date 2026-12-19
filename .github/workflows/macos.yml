@@ -1,15 +1,48 @@
-name: Build macOS app
+name: Release macOS app
 
+# Builds the Mac app and posts its DMG on the repo's Releases page.
+#   - push a version tag:  git tag v0.2.0 && git push origin v0.2.0
+#   - or Actions > Release macOS app > Run workflow, and type a version.
+#     With the version left empty it only builds, to check that it can.
 on:
-  workflow_dispatch:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like 0.2.0 (empty: build only)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
-    runs-on: macos-14
+    needs: checks
+    # The meeting listener needs the macOS 26 SDK to compile.
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Work out the version
+        env:
+          ASKED: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: |
+          version="${ASKED#v}"
+          if [ -n "$version" ] && ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version has to look like 0.2.0, not '$ASKED'."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -21,9 +54,50 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
-      # One app for both Apple Silicon and Intel Macs. Unsigned: right-click > Open the first time.
-      - run: npm run tauri build -- --target universal-apple-darwin
+
+      # One app for both Apple Silicon and Intel Macs.
+      - name: Build the app
+        run: |
+          current=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          npm run tauri build -- --target universal-apple-darwin --bundles dmg --config "{\"version\":\"${VERSION:-$current}\"}"
+
+      - name: Check the DMG
+        run: |
+          dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          hdiutil verify "$dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          codesign --verify --deep --strict "$mount/Bloom Notes.app"
+          for program in bloom-notes bloom-listen; do
+            lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64 x86_64
+          done
+          hdiutil detach "$mount"
+          mkdir -p out
+          cp "$dmg" "out/Bloom-Notes${VERSION:+-$VERSION}.dmg"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Bloom-Notes-macOS
-          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: out/*.dmg
+          if-no-files-found: error
+
+      - name: Post the release
+        if: env.VERSION != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Install
+          1. Download the `.dmg` below, open it, and drag **Bloom Notes** to **Applications**.
+          2. Open Bloom Notes. macOS will block it, because it isn't signed with an Apple Developer ID.
+          3. Go to **System Settings > Privacy & Security**, scroll down, and choose **Open Anyway**. You only do this once for each version.
+
+          Runs on Apple Silicon and Intel Macs, macOS 12 or later. Transcribing meetings on your Mac needs macOS 26. The Gardener uses [Ollama](https://ollama.com), or a service you choose: see [Setting up Bloom Notes](https://github.com/mukraish/bloom-notes/blob/main/docs/setup.md).
+
+          NOTES
+          # Running it again for the same version replaces the file.
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" out/*.dmg --clobber
+          else
+            gh release create "v$VERSION" out/*.dmg --target "$GITHUB_SHA" --title "Bloom Notes $VERSION" --notes-file notes.md --generate-notes
+          fi

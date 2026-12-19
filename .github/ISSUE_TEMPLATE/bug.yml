@@ -1,0 +1,20 @@
+name: Something's broken
+description: Tell us what went wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: Please leave out anything private from your notes.
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Steps to make it happen
+  - type: input
+    attributes:
+      label: Bloom version and macOS version
+    validations: { required: true }
+  - type: dropdown
+    attributes:
+      label: The Gardener's AI
+      options: [Ollama, Claude, ChatGPT, Another service, None]

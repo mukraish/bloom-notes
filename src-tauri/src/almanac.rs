@@ -219,7 +219,7 @@ impl Default for Almanac {
             ollama_url: "http://localhost:11434".into(),
             provider: "ollama".into(),
             cloud: CloudSettings::default(),
-            chat_model: "llama3.1:8b".into(),
+            chat_model: "qwen3.5:9b".into(),
             embed_model: "nomic-embed-text".into(),
             models: TaskModels::default(),
             tend_every_minutes: 10,

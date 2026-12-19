@@ -224,7 +224,7 @@ let almanac: Almanac = {
   models: { quick: "", organize: "", writing: "", ask: "" },
   garden_path: "~/BloomGarden",
   ollama_url: "http://localhost:11434",
-  chat_model: "llama3.1:8b",
+  chat_model: "qwen3.5:9b",
   embed_model: "nomic-embed-text",
   tend_every_minutes: 10,
   auto_tend: true,

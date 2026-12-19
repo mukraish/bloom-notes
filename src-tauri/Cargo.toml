@@ -3,7 +3,7 @@ name = "bloom-notes"
 version = "0.1.0"
 description = "Bloom Notes: a scratch pad whose local Gardener organizes your seeds"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.82"
 
 [lib]
 name = "bloom_notes_lib"
