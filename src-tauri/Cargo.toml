@@ -23,7 +23,7 @@ base64 = "0.23.1"
 chrono = { version = "0.4.46", features = ["serde"] }
 dirs = "7.0.0"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
-rand = "0.9.5"
+rand = "0.10.5"
 regex = "1.13.2"
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls", "http2", "form", "query", "multipart"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
