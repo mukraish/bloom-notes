@@ -346,7 +346,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
