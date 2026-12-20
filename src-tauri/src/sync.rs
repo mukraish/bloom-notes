@@ -46,6 +46,12 @@ pub async fn ensure_repo(dir: &Path, remote: &str) -> Result<()> {
     if !dir.join(".git").exists() {
         must(dir, None, &["init", "-b", "main"]).await?;
     }
+    // Merging replays commits, and git won't without a name to put on them.
+    // Where git has none, the garden's own repository gets Bloom's.
+    if !git(dir, None, &["config", "user.email"]).await?.ok {
+        must(dir, None, &["config", "user.name", "Bloom Notes"]).await?;
+        must(dir, None, &["config", "user.email", "bloom-notes@users.noreply.github.com"]).await?;
+    }
     let gitignore = dir.join(".gitignore");
     if !gitignore.exists() {
         std::fs::write(gitignore, ".DS_Store\n*.md.tmp\n")?;
