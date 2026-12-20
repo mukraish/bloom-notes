@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { TitleEntry } from "../lib/types";
 import { searchGuide } from "../lib/guide";
+import { AS_TYPED } from "../lib/typing";
 
 export interface PaletteCommand {
   id: string;
@@ -19,12 +20,24 @@ type Row =
   | { kind: "create"; title: string }
   | { kind: "command"; cmd: PaletteCommand };
 
-/** Every word of the query appears in the text, scored for a prefix match. */
-function score(text: string, q: string): number {
+/** Best match first: the whole text, its start, the start of a word, then
+ * anywhere. Null when a word of the query is missing. */
+export function score(text: string, q: string): number | null {
   const t = text.toLowerCase();
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.every((w) => t.includes(w))) return -1;
-  return (t === q.toLowerCase() ? 100 : 0) + (t.startsWith(words[0] ?? "") ? 10 : 0) - t.length / 100;
+  if (!words.every((w) => t.includes(w))) return null;
+  const starts = words.filter((w) => t.split(/[^\p{L}\p{N}]+/u).some((x) => x.startsWith(w))).length;
+  return (t === q.toLowerCase().trim() ? 100 : 0) + (t.startsWith(words[0] ?? "") ? 10 : 0) + starts * 3 - t.length / 100;
+}
+
+/** The entries that match, best first; all of them, as they are, for no query. */
+export function ranked<T>(all: T[], text: (x: T) => string, q: string): T[] {
+  if (!q) return all;
+  return all
+    .map((x) => ({ x, s: score(text(x), q) }))
+    .filter((r): r is { x: T; s: number } => r.s !== null)
+    .sort((a, b) => b.s - a.s)
+    .map((r) => r.x);
 }
 
 const ago = (iso: string) => {
@@ -51,7 +64,14 @@ export function Palette({
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api.noteTitles().then(setNotes).catch(() => setNotes([]));
+    // With nothing typed, the notes you keep opening come first.
+    Promise.all([api.noteTitles(), api.attention().catch(() => null)])
+      .then(([all, a]) => {
+        const warm = (a?.warm ?? []).map((n) => n.id);
+        const at = (id: string) => (warm.includes(id) ? warm.indexOf(id) : warm.length);
+        setNotes([...all].sort((x, y) => at(x.id) - at(y.id)));
+      })
+      .catch(() => setNotes([]));
   }, []);
 
   const asCommands = query.startsWith(">");
@@ -59,18 +79,11 @@ export function Palette({
 
   const rows = useMemo<Row[]>(() => {
     if (asCommands) {
-      return commands
-        .map((c) => ({ c, s: q ? score(c.label, q) : 0 }))
-        .filter((x) => x.s >= 0)
-        .sort((a, b) => b.s - a.s)
-        .map(({ c }) => ({ kind: "command", cmd: c }));
+      return ranked(commands, (c) => c.label, q).map((c) => ({ kind: "command", cmd: c }));
     }
-    const hits = notes
-      .map((n) => ({ n, s: q ? score(n.title, q) : 0 }))
-      .filter((x) => x.s >= 0)
-      .sort((a, b) => b.s - a.s)
+    const hits = ranked(notes, (n) => n.title, q)
       .slice(0, 40)
-      .map<Row>(({ n }) => ({ kind: "note", note: n, exact: !!q && n.title.trim().toLowerCase() === q.toLowerCase() }));
+      .map<Row>((n) => ({ kind: "note", note: n, exact: !!q && n.title.trim().toLowerCase() === q.toLowerCase() }));
     if (q && !hits.some((r) => r.kind === "note" && r.exact)) hits.push({ kind: "create", title: q });
     // "what is a bed", "compost"…: the Field Guide answers.
     if (q.length >= 3) {
@@ -81,7 +94,7 @@ export function Palette({
       for (const t of searchGuide(q).slice(0, 3)) {
         answers.push({
           kind: "command",
-          cmd: { id: `guide-${t.id}`, label: `Field Guide: ${t.question}`, icon: t.icon, run: () => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "guide", topic: t.id } })) },
+          cmd: { id: `guide-${t.id}`, label: `Help: ${t.question}`, icon: t.icon, run: () => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "guide", topic: t.id } })) },
         });
       }
       if (at >= 0) hits.splice(at, 0, ...answers);
@@ -111,6 +124,7 @@ export function Palette({
       <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label={asCommands ? "Commands" : "Open a note"}>
         <input
           autoFocus
+          {...AS_TYPED}
           value={query}
           placeholder={asCommands ? "Type a command…" : "Find or plant a note…   (type > for commands)"}
           onChange={(e) => setQuery(e.target.value)}

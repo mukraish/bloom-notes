@@ -27,6 +27,10 @@ static COMMITS: LazyLock<Regex> = LazyLock::new(|| {
 static IMPERATIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(send|email|ask|book|schedule|call|write|draft|update|fix|review|check|ping|share|create|prepare|confirm|finish|order|buy|renew|cancel|submit|reply|talk to|set up|find out|look into|import|sign|add|remove|move|migrate)\b").expect("imperative")
 });
+/// "Tom to write up the options", "- Priya: send the offer", "Raj owes me the number".
+static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[.;:] )@?\p{Lu}[\p{L}'’.-]+(?: \p{Lu}[\p{L}'’.-]+)?(?: and \p{Lu}[\p{L}'’.-]+)? (?:to|owes?|takes?|is going to|can|promised) \p{Ll}|(?i:\bowes? (?:me|us|him|her|them)\b|\b(?:i|we) owe\b|\bI said I(?:'d|’d| would)\b|\bI promised\b|\bneeds? (?:\S+ ){1,6}from (?:us|me)\b|\bwaiting (?:on|for) (?:us|me)\b|\b(?:action|todo|ai)\s*:)").expect("assigned")
+});
 static HEDGED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(if (needed|necessary|required|no|possible)|as needed|only if)\b").expect("hedged"));
 
 /// The words that carry meaning, roughly stemmed.
@@ -107,6 +111,43 @@ pub fn generic_title(title: &str, others: &[&Seed]) -> bool {
     others.iter().filter(|s| s.body.lines().any(|l| label(l).as_deref() == Some(want.as_str()))).take(2).count() >= 2
 }
 
+/// "I'll write the load test today" → "Write the load test today".
+pub fn as_todo(s: &str) -> String {
+    static LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:and |then |so )?(?:(?:i|we)(?:['’](?:ll|d)| will| would| need to| have to| must| should|['’](?:m|re) going to| am going to| are going to)|need to|don['’]t forget to|remember to|(?:action|todo|to-do|ai)\s*:)\s+").expect("lead"));
+    let t = text::plain_inline(s.trim().trim_start_matches(['-', '*', ' ']));
+    let t = LEAD.replace(&t, "").trim().trim_end_matches(['.', ',', ';']).to_string();
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Sentences that say outright what you'll do: "I need to talk to Ines before Wednesday".
+pub fn promises(body: &str) -> Vec<String> {
+    static MINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[,;–—] |- )(?:and |then |so |also,? |but )?((?:I(?:['’]ll| will| need to| have to| must|['’]m going to| am going to)|(?:don['’]t forget|remember) to)\s+([\p{L}'’]+).*)$").expect("mine")
+    });
+    const NOT_WORK: &[&str] = &["be", "not", "never", "have", "see", "know", "think", "try", "probably", "also", "admit", "say"];
+    body.lines()
+        .filter(|l| can_mention(l) && !CHECKBOX.is_match(l) && !l.contains("· [["))
+        .flat_map(text::sentences)
+        .map(|s| text::plain_inline(&BULLET.replace(s, "")).trim().to_string())
+        .filter(|s| !HEDGED.is_match(s) && !s.ends_with('?') && s.split_whitespace().count() <= 25)
+        .filter(|s| !["if ", "when ", "unless ", "once "].iter().any(|w| s.to_lowercase().starts_with(w)))
+        .filter_map(|s| MINE.captures(&s).filter(|c| !NOT_WORK.contains(&c[2].to_lowercase().as_str())).map(|c| c[1].to_string()))
+        .collect()
+}
+
+/// The line of a note a suggested to-do came from.
+pub fn source_line(what: &str, body: &str) -> Option<String> {
+    let todo = words(what);
+    body.lines()
+        .filter(|l| can_mention(l))
+        .flat_map(text::sentences)
+        .map(|l| (covered(&todo, &words(l)), l))
+        .filter(|(c, _)| *c >= 0.6)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, l)| l.to_string())
+}
+
 /// Whether a suggested to-do is real: a line of the note commits to it, no
 /// checkbox (open or done) covers it already, and the note isn't old news.
 pub fn worthwhile_todo(what: &str, seed: &Seed) -> bool {
@@ -120,15 +161,17 @@ pub fn worthwhile_todo(what: &str, seed: &Seed) -> bool {
     }
     let mut said = false;
     for line in seed.body.lines().filter(|l| can_mention(l)) {
-        let here = covered(&todo, &words(line));
         if CHECKBOX.is_match(line) {
-            if here >= 0.5 {
+            if covered(&todo, &words(line)) >= 0.5 {
                 return false;
             }
             continue;
         }
-        let plain = text::plain_inline(&BULLET.replace(line, ""));
-        said |= here >= 0.6 && !HEDGED.is_match(&plain) && (COMMITS.is_match(&plain) || IMPERATIVE.is_match(&plain));
+        for part in text::sentences(line) {
+        let here = covered(&todo, &words(part));
+        let plain = text::plain_inline(&BULLET.replace(part, ""));
+        said |= here >= 0.6 && !HEDGED.is_match(&plain) && (COMMITS.is_match(&plain) || IMPERATIVE.is_match(&plain) || ASSIGNED.is_match(&plain));
+        }
     }
     said
 }
@@ -149,6 +192,15 @@ mod tests {
     }
 
     const STAFF: &str = "**Notes**\n- Snowflake: 10,550 credits this month so far\n- Freshness SLA: 97.6% (target 99.5%)\n- Astronomer renewal and the data quality incident\n\n**Decisions**\n- Every incremental model gets a lookback";
+
+    #[test]
+    fn hears_what_you_said_youd_do() {
+        let p = promises("Two people complained. I need to talk to Ines about it before Wednesday. Tess will send me the rotas.\n- I'll be out Friday\n- [ ] I'll post it\nI'll check if needed");
+        assert_eq!(p, vec!["I need to talk to Ines about it before Wednesday."]);
+        assert_eq!(promises("boiler - plumber coming tuesday 9am, remember to leave the key with nadia"), vec!["remember to leave the key with nadia"]);
+        assert!(promises("If it rains, I'll cancel the picnic").is_empty());
+        assert_eq!(as_todo(&p[0]), "Talk to Ines about it before Wednesday");
+    }
 
     #[test]
     fn a_series_is_not_duplicates_but_a_copy_is() {
@@ -182,6 +234,12 @@ mod tests {
         assert!(worthwhile_todo("Send Priya the renewal numbers", &s("- I'll send Priya the renewal numbers Friday")));
         assert!(worthwhile_todo("Email Diego the plan", &s("- Email Diego the plan")));
         assert!(worthwhile_todo("Get req approved before contractor leaves", &s("- Need the req approved before the contractor leaves (Mar)")));
+        assert!(worthwhile_todo("Tom to write up the Kafka options", &s("- Not decided. Tom to write up the Kafka options by Wednesday")));
+        assert!(worthwhile_todo("Raj owes me the capacity number", &s("- Raj owes me the capacity number")));
+        assert!(worthwhile_todo("Give Marcus the platform lead title", &s("- I said I'd give Marcus the platform lead title")));
+        assert!(worthwhile_todo("Finance needs the reconciliation report from us", &s("- Finance still needs the reconciliation report from us")));
+        assert_eq!(as_todo("I'll write the load test today"), "Write the load test today");
+        assert_eq!(as_todo("Tom to write up both options"), "Tom to write up both options");
         // Made up from a glossary, or a statement of fact.
         assert!(!worthwhile_todo("Research SCD2 implementation", &s("- **SCD2**: slowly changing dimension, keeps history rows")));
         assert!(!worthwhile_todo("Review Kafka Snowflake lag report", &s("Kafka → Snowflake lag | < 15 min p95 | 6 min")));

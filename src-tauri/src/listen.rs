@@ -169,7 +169,7 @@ fn helper(args: &[&str]) -> Result<(Child, ChildStdin, Lines<BufReader<ChildStdo
 pub fn start(app: Arc<App>, seed_id: &str) -> Result<()> {
     let a = app.almanac();
     if !a.listen.on {
-        crate::bail!("Transcribing is off. Turn it on in the Almanac first.");
+        crate::bail!("Transcribing is off. Turn it on in Settings first.");
     }
     let mut args = vec!["listen"];
     if !a.listen.call_audio {

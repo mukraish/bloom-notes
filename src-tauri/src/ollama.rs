@@ -32,17 +32,62 @@ pub struct SpeedTest {
     pub answer: String,
 }
 
+/// The words of your private notes, so they can be taken out of anything
+/// about to be sent to an online service. Each feature leaves those notes out
+/// already; this catches what one forgot.
+#[derive(Default, Clone)]
+pub struct Hidden {
+    notes: Vec<String>,
+    parts: Vec<String>,
+}
+
+fn bare(s: &str) -> String {
+    let t: String = crate::text::plain_text(s).to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Hidden {
+    pub fn of(seeds: &[crate::model::Seed]) -> Hidden {
+        let mut h = Hidden::default();
+        for s in seeds.iter().filter(|s| s.private) {
+            h.notes.push(bare(&s.body));
+            h.parts.extend(std::iter::once(s.title.as_str()).chain(s.body.lines().flat_map(crate::text::sentences)).map(bare).filter(|p| p.split(' ').count() >= 3));
+        }
+        h
+    }
+
+    /// The text without any line that says what a private note says, whole or cut short.
+    pub fn scrub(&self, text: &str) -> String {
+        if self.notes.is_empty() {
+            return text.to_string();
+        }
+        let secret = |line: &str| {
+            let b = bare(line);
+            self.parts.iter().any(|p| b.contains(p.as_str()))
+                || crate::text::sentences(line).into_iter().map(bare).any(|p| p.split(' ').count() >= 4 && self.notes.iter().any(|n| n.contains(&p)))
+        };
+        text.lines().map(|l| if secret(l) { "(private)" } else { l }).collect::<Vec<_>>().join("\n")
+    }
+}
+
 #[derive(Clone)]
 pub struct Ollama {
     http: reqwest::Client,
     base: String,
     /// Where chat goes instead, when the Gardener uses an online model.
     cloud: Option<crate::cloud::Cloud>,
+    /// What must not go there.
+    hidden: Hidden,
 }
 
 impl Ollama {
     pub fn new(http: reqwest::Client, base: &str) -> Ollama {
-        Ollama { http, base: base.trim_end_matches('/').to_string(), cloud: None }
+        Ollama { http, base: base.trim_end_matches('/').to_string(), cloud: None, hidden: Hidden::default() }
+    }
+
+    pub fn hiding(mut self, hidden: Hidden) -> Ollama {
+        self.hidden = hidden;
+        self
     }
 
     pub fn with_cloud(mut self, cloud: Option<crate::cloud::Cloud>) -> Ollama {
@@ -69,7 +114,7 @@ impl Ollama {
     /// Asks the model for JSON matching `schema` (Ollama structured outputs).
     pub async fn chat_json(&self, model: &str, system: &str, user: &str, schema: Value) -> Result<Value> {
         if let Some(c) = &self.cloud {
-            return crate::cloud::json_in(&c.chat(&self.http, model, system, user, Some(&schema)).await?);
+            return crate::cloud::json_in(&c.chat(&self.http, model, system, &self.hidden.scrub(user), Some(&schema)).await?);
         }
         let body = json!({
             "model": model,
@@ -100,7 +145,7 @@ impl Ollama {
             system.replace(" Return JSON only.", "")
         );
         if let Some(c) = &self.cloud {
-            return Ok(prose(&c.chat(&self.http, model, &system, user, None).await?));
+            return Ok(prose(&c.chat(&self.http, model, &system, &self.hidden.scrub(user), None).await?));
         }
         let body = json!({
             "model": model,
@@ -125,7 +170,7 @@ impl Ollama {
         let model = body["model"].as_str().unwrap_or("the model").to_string();
         let resp = match self.http.post(format!("{}/api/chat", self.base)).timeout(Duration::from_secs(300)).json(&body).send().await {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => crate::bail!("{model} took over 5 minutes to answer. A smaller model in the Almanac would be faster."),
+            Err(e) if e.is_timeout() => crate::bail!("{model} took over 5 minutes to answer. A smaller model in Settings would be faster."),
             Err(e) if e.is_connect() => crate::bail!("Couldn't reach Ollama. Is it running?"),
             Err(e) => return Err(e.into()),
         };

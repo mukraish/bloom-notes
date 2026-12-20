@@ -14,6 +14,8 @@ pub const KNOWN: &[&str] = &[
     "jira_token",
     "confluence_token",
     "github_token",
+    // Opens the private notes in the backup.
+    "backup_key",
     "anthropic_api_key",
     "openai_api_key",
     "compatible_api_key",

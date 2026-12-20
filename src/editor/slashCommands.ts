@@ -26,13 +26,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     id: "1on1",
     label: "1:1 notes",
-    hint: "Updates, discussion, sprouts",
+    hint: "Updates, discussion, to-dos",
     icon: "🤝",
     run: (e) => {
       template(
         e,
         "<h2>Their updates</h2><ul><li><p></p></li></ul><h2>Discussion</h2><ul><li><p></p></li></ul>" +
-          '<h2>Sprouts</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>',
+          '<h2>To-dos</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>',
       );
       emitAppAction("link-meeting");
     },
@@ -40,14 +40,14 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     id: "meeting",
     label: "Meeting notes",
-    hint: "Agenda, notes, decisions, sprouts",
+    hint: "Agenda, notes, decisions, to-dos",
     icon: "🗓️",
     run: (e) => {
       template(
         e,
         "<h2>Agenda</h2><ul><li><p></p></li></ul><h2>Notes</h2><ul><li><p></p></li></ul>" +
           "<h2>Decisions</h2><ul><li><p></p></li></ul>" +
-          '<h2>Sprouts</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>',
+          '<h2>To-dos</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>',
       );
       emitAppAction("link-meeting");
     },
@@ -59,7 +59,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     icon: "✨",
     run: () => window.dispatchEvent(new Event("bloom:tidy")),
   },
-  { id: "sprout", label: "Sprout (to-do)", hint: "[] also works", icon: "🌱", run: (e) => e.chain().focus().toggleTaskList().run() },
+  { id: "sprout", label: "To-do", hint: "[] also works", icon: "🌱", run: (e) => e.chain().focus().toggleTaskList().run() },
   { id: "h1", label: "Heading 1", hint: "# ", icon: "H1", run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run() },
   { id: "h2", label: "Heading 2", hint: "## ", icon: "H2", run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },
   { id: "h3", label: "Heading 3", hint: "### ", icon: "H3", run: (e) => e.chain().focus().toggleHeading({ level: 3 }).run() },
@@ -94,13 +94,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { id: "attach", label: "Attach a file or picture", hint: "Or paste / drop it into the note", icon: "📎", run: (e) => pickFiles(e) },
   {
     id: "thorn",
-    label: "Thorn",
+    label: "Friction",
     hint: "Mark friction: scope creep, a blocker, toil",
     icon: "🌵",
     run: (e) => e.chain().focus().insertContent("🌵 ").run(),
   },
-  { id: "link-meeting", label: "Link current meeting", hint: "Plant this seed in the meeting's soil", icon: "🔗", run: () => emitAppAction("link-meeting") },
-  { id: "tend", label: "Tend this seed", hint: "Ask the Gardener to organize it now", icon: "🪴", run: () => emitAppAction("tend") },
-  { id: "harvest", label: "Harvest", hint: "Summarize the last 7 days", icon: "🧺", run: () => emitAppAction("harvest") },
-  { id: "compost", label: "Compost this seed", hint: "Archive it", icon: "🍂", run: () => emitAppAction("compost") },
+  { id: "link-meeting", label: "Link current meeting", hint: "File this note with that meeting", icon: "🔗", run: () => emitAppAction("link-meeting") },
+  { id: "tend", label: "Tidy this note", hint: "Ask the Gardener to organize it now", icon: "🪴", run: () => emitAppAction("tend") },
+  { id: "harvest", label: "Report", hint: "Summarize the last 7 days", icon: "🧺", run: () => emitAppAction("harvest") },
+  { id: "compost", label: "Archive this note", hint: "Put it away; you can bring it back", icon: "🍂", run: () => emitAppAction("compost") },
 ];

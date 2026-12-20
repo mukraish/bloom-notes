@@ -206,7 +206,7 @@ pub fn field_info(app: &App, plot: &str) -> Result<FieldInfo> {
 
     Ok(FieldInfo {
         key: plot.to_string(),
-        purpose: if nursery { Some("New notes the Gardener hasn't placed in a bed yet.".into()) } else { bucket.map(|b| b.description.to_string()) },
+        purpose: if nursery { Some("New notes the Gardener hasn't filed yet.".into()) } else { bucket.map(|b| b.description.to_string()) },
         title,
         notes: mine.len(),
         open_sprouts: mine.iter().map(|p| p.open_sprouts).sum(),

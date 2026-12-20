@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS seeds (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, title TEXT NOT NULL,
   plot TEXT, bed TEXT, created TEXT NOT NULL, updated TEXT NOT NULL,
   composted INTEGER NOT NULL, body TEXT NOT NULL, markers TEXT NOT NULL,
-  tended TEXT, hash TEXT NOT NULL
+  tended TEXT, hash TEXT NOT NULL, private INTEGER NOT NULL DEFAULT 0
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS seeds_fts USING fts5(id UNINDEXED, title, body, tokenize = 'porter unicode61');
 CREATE TABLE IF NOT EXISTS sprouts (
@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS practice (key TEXT PRIMARY KEY, due TEXT NOT NULL, in
 pub const VISIT: &str = "visit";
 pub const SEARCH: &str = "search";
 pub const ACTIVE_SECS: &str = "active";
+/// Opening a topic's page; its id is "plot/bed".
+pub const TOPIC: &str = "topic";
 
 impl Index {
     pub fn open(path: &Path) -> Result<Index> {
@@ -80,6 +82,10 @@ impl Index {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        // Added later; the seeds are indexed again at every launch, which fills it in.
+        if !db.prepare("SELECT 1 FROM pragma_table_info('seeds') WHERE name = 'private'")?.exists([])? {
+            db.execute_batch("ALTER TABLE seeds ADD COLUMN private INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Index { db })
     }
 
@@ -112,7 +118,7 @@ impl Index {
     /// Every indexed seed (without soil/vines, which only the files hold).
     pub fn seeds(&self) -> Result<Vec<Seed>> {
         let mut stmt = self.db.prepare(
-            "SELECT id, path, title, plot, bed, created, updated, composted, body, markers, tended FROM seeds ORDER BY updated DESC",
+            "SELECT id, path, title, plot, bed, created, updated, composted, body, markers, tended, private FROM seeds ORDER BY updated DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             let markers: String = r.get(9)?;
@@ -128,6 +134,7 @@ impl Index {
                 body: r.get(8)?,
                 markers: serde_json::from_str(&markers).unwrap_or_default(),
                 tended: r.get(10)?,
+                private: r.get(11)?,
                 ..Default::default()
             })
         })?;
@@ -148,18 +155,39 @@ impl Index {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let fts = fts_query(query);
+        self.matching(&fts_query(query), limit)
+    }
+
+    /// Notes with any of these words, with how many different ones they have
+    /// and how many are in the title.
+    pub fn search_any(&self, words: &[String], limit: usize) -> Result<Vec<(SearchHit, usize, usize)>> {
+        let each: Vec<String> = words.iter().map(|w| fts_query(w)).filter(|w| !w.is_empty()).collect();
+        let hits = self.matching(&each.join(" OR "), limit)?;
+        let mut has: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        let mut stmt = self.db.prepare("SELECT id FROM seeds_fts WHERE seeds_fts MATCH ?1")?;
+        for w in &each {
+            for id in stmt.query_map([w], |r| r.get::<_, String>(0))?.flatten() {
+                has.entry(id).or_default().0 += 1;
+            }
+            for id in stmt.query_map([format!("title : ({w})")], |r| r.get::<_, String>(0))?.flatten() {
+                has.entry(id).or_default().1 += 1;
+            }
+        }
+        Ok(hits.into_iter().map(|h| { let (n, t) = has.get(&h.id).copied().unwrap_or_default(); (h, n, t) }).collect())
+    }
+
+    fn matching(&self, fts: &str, limit: usize) -> Result<Vec<SearchHit>> {
         if fts.is_empty() {
             return Ok(vec![]);
         }
         let mut stmt = self.db.prepare(
-            "SELECT s.id, s.title, s.bed, snippet(seeds_fts, 2, '<b>', '</b>', '…', 14)
+            "SELECT s.id, s.title, s.bed, snippet(seeds_fts, 2, '<b>', '</b>', '…', 14), s.updated
              FROM seeds_fts f JOIN seeds s ON s.id = f.id
              WHERE seeds_fts MATCH ?1 AND s.composted = 0
              ORDER BY bm25(seeds_fts, 0.0, 4.0, 1.0) LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![fts, limit as i64], |r| {
-            Ok(SearchHit { id: r.get(0)?, title: r.get(1)?, bed: r.get(2)?, snippet: r.get(3)? })
+            Ok(SearchHit { id: r.get(0)?, title: r.get(1)?, bed: r.get(2)?, snippet: r.get(3)?, updated: r.get(4)? })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -332,6 +360,32 @@ impl Index {
             params![id, kind, day, amount],
         )?;
         Ok(())
+    }
+
+    /// Attention that fades by half each week: an opening counts one (three a
+    /// day at most), as do five minutes spent in it.
+    pub fn heat(&self) -> Result<std::collections::HashMap<String, f32>> {
+        self.faded(&[VISIT, ACTIVE_SECS])
+    }
+
+    /// The same for topic pages you open, by "plot/bed".
+    pub fn topic_heat(&self) -> Result<std::collections::HashMap<String, f32>> {
+        self.faded(&[TOPIC])
+    }
+
+    fn faded(&self, kinds: &[&str]) -> Result<std::collections::HashMap<String, f32>> {
+        let today = chrono::Local::now().date_naive();
+        let since = (today - chrono::Duration::days(60)).format("%Y-%m-%d").to_string();
+        let mut stmt = self.db.prepare("SELECT id, kind, day, amount FROM activity WHERE day >= ?1")?;
+        let rows = stmt.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)? as f32)))?;
+        let mut out: std::collections::HashMap<String, f32> = Default::default();
+        for (id, kind, day, amount) in rows.flatten().filter(|r| kinds.contains(&r.1.as_str())) {
+            let Ok(d) = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d") else { continue };
+            let age = (today - d).num_days().max(0) as f32;
+            let n = if kind == ACTIVE_SECS { (amount / 300.0).min(6.0) } else { amount.min(3.0) };
+            *out.entry(id).or_default() += n * 0.5f32.powf(age / 7.0);
+        }
+        Ok(out)
     }
 
     /// Each seed's attention: last 7 days, last 30 days and all time.
@@ -509,6 +563,12 @@ impl Index {
         Ok(())
     }
 
+    /// Takes back a remembered answer.
+    pub fn forget(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM dismissed WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn dismissed(&self) -> Result<std::collections::HashSet<String>> {
         let mut stmt = self.db.prepare("SELECT key FROM dismissed")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -669,8 +729,8 @@ fn upsert(tx: &rusqlite::Transaction, s: &Seed) -> Result<()> {
     tx.execute("DELETE FROM seeds_fts WHERE id = ?1", [&s.id])?;
     tx.execute("DELETE FROM sprouts WHERE seed_id = ?1", [&s.id])?;
     tx.execute(
-        "INSERT OR REPLACE INTO seeds (id, path, title, plot, bed, created, updated, composted, body, markers, tended, hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT OR REPLACE INTO seeds (id, path, title, plot, bed, created, updated, composted, body, markers, tended, hash, private)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             s.id,
             s.path,
@@ -684,6 +744,7 @@ fn upsert(tx: &rusqlite::Transaction, s: &Seed) -> Result<()> {
             serde_json::to_string(&s.markers)?,
             s.tended,
             embed_hash(s),
+            s.private,
         ],
     )?;
     tx.execute(

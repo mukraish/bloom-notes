@@ -102,7 +102,7 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
     setPlanting(true);
     try {
       const seeds = await api.applyRoutes(chosen.map(({ include: _i, editing: _e, first: _f, ...r }) => r));
-      notify(`Planted ${chosen.length} ${chosen.length === 1 ? "piece" : "pieces"} into ${seeds.length} ${seeds.length === 1 ? "seed" : "seeds"}. 🌱`);
+      notify(`Planted ${chosen.length} ${chosen.length === 1 ? "piece" : "pieces"} into ${seeds.length} ${seeds.length === 1 ? "note" : "notes"}. 🌱`);
       setText(await api.getScratchpad());
       setPicks(null);
       onChanged();
@@ -201,29 +201,29 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
               <div className="route-body">
                 <div className="route-dest">
                   <span className={`route-badge ${p.action === "append" ? "append" : p.new_bed ? "newbed" : "new"}`}>
-                    {p.action === "append" ? "➕ Add to seed" : p.new_bed ? "🌱 New seed · new bed" : "🌱 New seed"}
+                    {p.action === "append" ? "➕ Add to note" : p.new_bed ? "🌱 New note · new topic" : "🌱 New note"}
                   </span>
                   <select value={dest(p)} onChange={(e) => retarget(i, e.target.value)}>
                     {p.candidates.map((c) => (
                       <option key={c.id} value={`seed:${c.id}`}>
-                        Add to “{c.title || "Untitled seed"}” ({Math.round(c.score * 100)}% alike)
+                        Add to “{c.title || "Untitled"}” ({Math.round(c.score * 100)}% alike)
                       </option>
                     ))}
                     {p.first.new_bed && (
                       <option value="new-bed">
-                        New seed in a new bed: {p.first.plot} / {p.first.bed_title}
+                        New note in a new topic: {p.first.plot} / {p.first.bed_title}
                       </option>
                     )}
                     {beds.map((b) => (
                       <option key={b.key} value={`bed:${b.key}`}>
-                        New seed in {b.label}
+                        New note in {b.label}
                       </option>
                     ))}
-                    <option value="seedbed">New seed in the seedbed (sort later)</option>
+                    <option value="seedbed">New note in Unsorted (sort later)</option>
                   </select>
                 </div>
                 {p.action === "new" && (
-                  <input className="route-title" value={p.title} onChange={(e) => update(i, { title: e.target.value })} placeholder="Title for the new seed" />
+                  <input className="route-title" value={p.title} onChange={(e) => update(i, { title: e.target.value })} placeholder="Title for the new note" />
                 )}
                 {p.reason && <p className="route-reason">🌿 {p.reason}</p>}
                 <div className="route-compare">
@@ -263,7 +263,7 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
                   )}
                   {p.action === "append" && p.seed_id && (
                     <button className="link-button small-text" onClick={() => onOpenSeed(p.seed_id!)}>
-                      Open “{p.seed_title || "Untitled seed"}”
+                      Open “{p.seed_title || "Untitled"}”
                     </button>
                   )}
                 </div>

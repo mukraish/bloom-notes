@@ -33,7 +33,7 @@ pub struct Result_ {
 pub struct Weed {
     /// Stable, for dismissing: "dup:a:b", "empty:a"…
     pub key: String,
-    /// "empty", "thin", "duplicate", "quiet" or "unlinked".
+    /// "empty", "thin", "duplicate", "quiet", "unlinked" or "sensitive".
     pub kind: String,
     pub seed_id: String,
     pub title: String,
@@ -79,11 +79,17 @@ pub fn weeds(app: &App) -> Result<Vec<Weed>> {
     let no = app.index.lock().unwrap_or_else(|p| p.into_inner()).dismissed()?;
     let open: HashSet<String> = app.sprouts(false, None)?.into_iter().map(|p| p.seed_id).collect();
     let mut out: Vec<Weed> = vec![];
+    let private = crate::sensitive::found(app);
     let push = |out: &mut Vec<Weed>, w: Weed| {
         if !no.contains(&w.key) && out.iter().filter(|x| x.kind == w.kind).count() < PER_KIND {
             out.push(w);
         }
     };
+
+    // Looks like something to keep to yourself.
+    for (s, why) in &private {
+        push(&mut out, Weed { key: crate::sensitive::key(&s.id, why), kind: "sensitive".into(), seed_id: s.id.clone(), title: name(s), other_id: None, other_title: None, why: format!("Looks like it has {why} in it."), updated: s.updated.clone() });
+    }
 
     // Empty or nearly: nothing worth keeping yet (a day old, so not one you're writing).
     for s in live.iter().filter(|s| !protected(s) && days_since(&s.created) >= 1 && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT)) {

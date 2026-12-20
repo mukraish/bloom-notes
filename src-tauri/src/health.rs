@@ -251,27 +251,27 @@ fn explain(p: &Plant, seed: &Seed) -> (String, String) {
     let overdue = p.open_items.iter().find(|s| s.overdue).map(|s| quote(&s.text));
     let next = match p.condition {
         Condition::Rotting => format!(
-            "It's rotting: {}. Decide now: revive it, mulch it until it matters, or pull it.",
+            "It's rotting: {}. Decide now: revive it, rest it until it matters, or archive it.",
             if let Some(o) = &overdue { format!("{o} is long overdue") } else { format!("untouched for {}", ago(p.days_since_edit)) }
         ),
         Condition::Wilting => match &overdue {
             Some(o) => format!("{o} is past its date. Finish it, give it a new date, or drop it."),
-            None => format!("It's drying out after {} without an edit. Move one sprout forward, or mulch it if it can wait.", ago(p.days_since_edit)),
+            None => format!("It's drying out after {} without an edit. Move one to-do forward, or rest it if it can wait.", ago(p.days_since_edit)),
         },
         Condition::Thirsty => format!(
-            "It needs water: {}. Open it and take one step, or mulch it to rest.",
+            "It needs water: {}. Open it and take one step, or let it rest.",
             first_open.as_deref().map(|f| format!("next up is {f}")).unwrap_or_else(|| "it has open sprouts".into())
         ),
         Condition::Overgrown if seed.markers.iter().any(|m| m == DUPLICATE_MARKER) => {
-            "It looks almost the same as another seed. Graft them together so there's one place for this work.".into()
+            "It looks almost the same as another note. Merge them so there's one place for this work.".into()
         }
         Condition::Overgrown if seed.body.len() > OVERGROWN_CHARS => {
             let words = text::plain_text(&seed.body).split_whitespace().count();
-            format!("At about {words} words it's too much to take in. Prune it into one seed per section.")
+            format!("At about {words} words it's too much to take in. Split it into one note per section.")
         }
         Condition::Overgrown => format!("{} are crowding it. Pick the fruit to clear them.", plural(p.done_sprouts, "finished sprout")),
-        Condition::GoneToSeed => "Everything in it is done. Compost it to clear the view.".into(),
-        Condition::Dormant => "Nothing's happening here and nothing's left to do. Mulch it to clear the view.".into(),
+        Condition::GoneToSeed => "Everything in it is done. Archive it to clear the view.".into(),
+        Condition::Dormant => "Nothing's happening here and nothing's left to do. Rest it to clear the view.".into(),
         Condition::Thriving => match (&first_open, p.form) {
             (Some(f), _) => format!("Growing well. Next up: {f}."),
             (None, Form::Fruit) if p.links.is_empty() => "Healthy, but on its own. If it belongs with other work, graft it in.".into(),
@@ -336,16 +336,16 @@ pub fn assess(seed: &Seed, last_visit: Option<&str>, now: DateTime<Utc>) -> Plan
     let worst_overdue = overdue_by.iter().cloned().fold(0.0f32, f32::max);
     let condition = if open > 0 && (since_edit > ROT_DAYS || worst_overdue > 14.0) {
         reasons.push(if worst_overdue > 14.0 {
-            format!("a sprout is {} days overdue", worst_overdue.round())
+            format!("a to-do is {} days overdue", worst_overdue.round())
         } else {
-            format!("{open} open sprouts, untouched for {} days", since_edit.round())
+            format!("{open} open to-dos, untouched for {} days", since_edit.round())
         });
         Condition::Rotting
     } else if open > 0 && (since_edit > WILT_DAYS || !overdue_by.is_empty()) {
         reasons.push(if !overdue_by.is_empty() {
             format!("{} overdue sprouts", overdue_by.len())
         } else {
-            format!("{open} open sprouts, untouched for {} days", since_edit.round())
+            format!("{open} open to-dos, untouched for {} days", since_edit.round())
         });
         Condition::Wilting
     } else if seed.body.len() > OVERGROWN_CHARS || done >= OVERGROWN_DONE || seed.markers.iter().any(|m| m == DUPLICATE_MARKER) {
@@ -353,7 +353,7 @@ pub fn assess(seed: &Seed, last_visit: Option<&str>, now: DateTime<Utc>) -> Plan
             reasons.push("long enough to split or trim".into());
         }
         if done >= OVERGROWN_DONE {
-            reasons.push(format!("{done} finished sprouts to clear out"));
+            reasons.push(format!("{done} finished to-dos to clear out"));
         }
         if seed.markers.iter().any(|m| m == DUPLICATE_MARKER) {
             reasons.push("looks like a duplicate of another seed".into());
@@ -363,7 +363,7 @@ pub fn assess(seed: &Seed, last_visit: Option<&str>, now: DateTime<Utc>) -> Plan
         reasons.push("all done; ready to compost".into());
         Condition::GoneToSeed
     } else if open > 0 && since_edit > THIRSTY_DAYS {
-        reasons.push(format!("open sprouts, not edited in {} days", since_edit.round()));
+        reasons.push(format!("open to-dos, not edited in {} days", since_edit.round()));
         Condition::Thirsty
     } else if open == 0 && stage != Stage::Bloomed && since_edit > DORMANT_DAYS {
         reasons.push("resting: nothing to do here".into());
@@ -545,8 +545,8 @@ pub fn nudge(p: &Plant, seed: &Seed, other: Option<(&str, &str)>) -> Option<Nudg
             None,
         ),
         Condition::Wilting if p.overdue_sprouts > 0 => (
-            format!("{name} is wilting: {} past {}. Reschedule, finish, or let go?", plural(p.overdue_sprouts, "sprout is"), if p.overdue_sprouts == 1 { "its date" } else { "their dates" })
-                .replace("sprouts is", "sprouts are"),
+            format!("{name} is wilting: {} past {}. Reschedule, finish, or let go?", plural(p.overdue_sprouts, "to-do is"), if p.overdue_sprouts == 1 { "its date" } else { "their dates" })
+                .replace("to-dos is", "to-dos are"),
             vec![Open, Compost, Snooze],
             None,
         ),
@@ -571,7 +571,7 @@ pub fn nudge(p: &Plant, seed: &Seed, other: Option<(&str, &str)>) -> Option<Nudg
         Condition::Overgrown if seed.markers.iter().any(|m| m == DUPLICATE_MARKER) => {
             let (oid, otitle) = other.unwrap_or(("", "another seed"));
             (
-                format!("{name} looks a lot like “{otitle}”. Graft them into one, or compost one?"),
+                format!("{name} looks a lot like “{otitle}”. Merge them, or archive one?"),
                 if oid.is_empty() { vec![Open, Compost, Snooze] } else { vec![Graft, Open, Compost, Snooze] },
                 (!oid.is_empty()).then(|| oid.to_string()),
             )
@@ -582,7 +582,7 @@ pub fn nudge(p: &Plant, seed: &Seed, other: Option<(&str, &str)>) -> Option<Nudg
             let mut actions = vec![Open];
             let offer = if sections >= 2 {
                 actions.push(PruneSplit);
-                format!(" I can split it into {sections} seeds, one per section.")
+                format!(" I can split it into {sections} notes, one per section.")
             } else {
                 String::new()
             };
@@ -595,7 +595,7 @@ pub fn nudge(p: &Plant, seed: &Seed, other: Option<(&str, &str)>) -> Option<Nudg
             None,
         ),
         Condition::GoneToSeed => (
-            format!("Everything in {name} has bloomed. Compost it to keep the garden tidy?"),
+            format!("Everything in {name} is done. Archive it to keep the garden tidy?"),
             vec![Compost, Snooze],
             None,
         ),

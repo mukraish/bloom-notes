@@ -41,12 +41,12 @@ describe("scratchpad pieces", () => {
       tree,
     );
     expect(out).toEqual([
-      "Starts a new bed, Projects / Migration.",
-      "Creates a new seed “Cutover” in Projects / Migration.",
-      "1 open to-do shows in Sprouts.",
-      "Links it to @Sam Lee on the Farmers page.",
+      "Starts a new topic, Projects / Migration.",
+      "Creates a new note “Cutover” in Projects / Migration.",
+      "1 open to-do shows in To-dos.",
+      "Links it to @Sam Lee on the People page.",
       "Tags #migration.",
-      "Shows up in Thorns.",
+      "Shows up under Friction.",
       "Takes this piece off the scratchpad.",
     ]);
     expect(consequences(piece({ action: "append", seed_id: "1", seed_title: "Token svc", formatted: "a\nb" }), null, new Date(2026, 11, 17))[0]).toMatch(

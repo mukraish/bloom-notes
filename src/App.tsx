@@ -11,7 +11,7 @@ import { applyTheme } from "./lib/theme";
 import { SETUP_DONE_KEY, Setup } from "./components/Setup";
 import { FarmersView, FarmerView, ThemesView, ThemeView } from "./components/Farmers";
 import { api, onBackendEvent } from "./lib/api";
-import type {
+import type { Attention,
   Almanac as AlmanacT,
   OrganizeJob,
   Bed,
@@ -28,7 +28,6 @@ import { SoilPanel } from "./components/SoilPanel";
 import { Recap } from "./components/Recap";
 import { MorningView, WrapUpView } from "./components/DayViews";
 import { GuideView } from "./components/Guide";
-import { GUIDE_SEEN_KEY } from "./lib/guide";
 import { BedView, BloomedView, ListView, SproutsView, TodayView, recentBloomSince } from "./components/Views";
 import { Forage } from "./components/Forage";
 import { Almanac } from "./components/Almanac";
@@ -53,8 +52,6 @@ export default function App() {
     if (v === "guide") return { kind: "guide", topic: q.get("topic") ?? undefined };
     if (v === "farmer" && q.get("id")) return { kind: "farmer", id: q.get("id")! };
     if (v === "ask") return { kind: "ask", id: q.get("id") ?? undefined };
-    // The first time Bloom opens, setup runs first; then the Field Guide.
-    if (!v && !localStorage.getItem(GUIDE_SEEN_KEY) && localStorage.getItem(SETUP_DONE_KEY)) return { kind: "guide" };
     return v && /^(today|garden|insights|scratchpad|review|thorns|workflows|practice|vines|ideas|talking|inbox|farmers|themes|sprouts|bloomed|recap|morning|wrapup)$/.test(v) ? ({ kind: v } as View) : { kind: "today" };
   });
   const [seed, setSeed] = useState<Seed | null>(null);
@@ -66,6 +63,8 @@ export default function App() {
   const [status, setStatus] = useState<GardenerStatus | null>(null);
   const [sprouts, setSprouts] = useState<Sprout[]>([]);
   const [showDone, setShowDone] = useState(false);
+  const [report, setReport] = useState<{ state: "writing" | "ready"; title: string; id?: string } | null>(null);
+  const [attention, setAttention] = useState<Attention | null>(null);
   const [forageOpen, setForageOpen] = useState(false);
   const [palette, setPalette] = useState<"notes" | "commands" | null>(null);
   const [almanacOpen, setAlmanacOpen] = useState(false);
@@ -76,6 +75,7 @@ export default function App() {
   const [inboxCount, setInboxCount] = useState(0);
   const [thornCount, setThornCount] = useState(0);
   const [practiceCount, setPracticeCount] = useState(0);
+  const [suggestTopics, setSuggestTopics] = useState(false);
   const [almanacTab, setAlmanacTab] = useState<"organize" | "settings" | "automations">(
     "settings",
   );
@@ -94,6 +94,7 @@ export default function App() {
     ]);
     setTree(t);
     setSprouts(sp);
+    api.attention().then(setAttention).catch(() => undefined);
     refreshTitles();
     api
       .gardenView()
@@ -119,12 +120,16 @@ export default function App() {
 
   // ---------------------------------------------------------- navigation
 
+  /** Takes a fresh copy of a note only while it's still the one open: a slow
+   * save or tend must never pull you back to a note you've left. */
+  const adopt = useCallback((s: Seed) => setSeed((cur) => (cur?.id === s.id ? s : cur)), []);
+
   const open = useCallback(async (next: View) => {
     if (next.kind === "seed") {
       try {
         setSeed(await api.loadSeed(next.id));
       } catch (e) {
-        notify(`Couldn't open that seed: ${e}`);
+        notify(`Couldn't open that note: ${e}`);
         return;
       }
     }
@@ -312,7 +317,7 @@ export default function App() {
           fresh.bed !== seed.bed ||
           fresh.body !== seed.body
         )
-          setSeed(fresh);
+          adopt(fresh);
       })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -350,7 +355,7 @@ export default function App() {
 
   const toggleSprout = async (s: Sprout, done: boolean) => {
     await api.toggleSprout(s.seed_id, s.line, done);
-    if (seed?.id === s.seed_id) setSeed(await api.loadSeed(s.seed_id));
+    if (seed?.id === s.seed_id) adopt(await api.loadSeed(s.seed_id));
     refresh();
   };
 
@@ -366,34 +371,48 @@ export default function App() {
       ...seed,
       soil: { ...seed.soil, event },
     });
-    setSeed(saved);
+    adopt(saved);
     notify(`Planted in “${event.title}”`);
   };
 
   const tend = async () => {
     if (!seed) return;
-    notify("The Gardener is tending this seed…");
-    await api.tendNow(seed.id).catch((e) => notify(`Tending failed: ${e}`));
-    setSeed(await api.loadSeed(seed.id));
+    notify("The Gardener is tidying this note…");
+    // What you just typed has to be in the file before the Gardener reads it.
+    const saving: Promise<unknown>[] = [];
+    window.dispatchEvent(new CustomEvent("bloom:save-now", { detail: saving }));
+    await Promise.all(saving);
+    await api.tendNow(seed.id).catch((e) => notify(`Tidying failed: ${e}`));
+    adopt(await api.loadSeed(seed.id));
     refresh();
   };
 
-  const harvest = async () => {
-    notify("Harvesting the last 7 days…");
+  /** Writes a report while you carry on. It waits in the sidebar when it's done. */
+  const writeReport = async (title: string, write: () => Promise<Seed>) => {
+    if (report?.state === "writing") return notify("One report at a time: the Gardener is still on the last one.");
+    setReport({ state: "writing", title });
+    notify("Writing it. Carry on: it’ll be in the sidebar when it’s ready.");
     try {
-      const h = await api.harvest(7);
-      setSeed(h);
-      setView({ kind: "seed", id: h.id });
-      refresh();
+      const s = await write();
+      setReport({ state: "ready", title: s.title, id: s.id });
+      notify(`“${s.title}” is ready.`);
     } catch (e) {
-      notify(`Harvest failed: ${e}`);
+      setReport(null);
+      notify(`Couldn’t write it: ${e}`);
     }
+    refresh();
   };
+  const readReport = () => {
+    if (report?.id) open({ kind: "seed", id: report.id });
+    setReport(null);
+  };
+
+  const harvest = () => writeReport("the last 7 days", () => api.harvest(7));
 
   const compost = async () => {
     if (!seed) return;
     await api.compostSeed(seed.id);
-    notify("Composted. Restore it from 🍂 Compost.");
+    notify("Archived. Restore it from 🍂 Archive.");
     setSeed(null);
     setView({ kind: "today" });
     refresh();
@@ -410,6 +429,10 @@ export default function App() {
     }
   }
 
+  const openTopic = (key: string) => {
+    const [plot, bed] = key.split("/");
+    open({ kind: "bed", plot, bed });
+  };
   const go = (kind: string) => () => open({ kind } as View);
   const commands: PaletteCommand[] = [
     { id: "new", label: "Plant a new note", icon: "🌱", keys: "⌘N", run: () => plant() },
@@ -417,39 +440,32 @@ export default function App() {
     { id: "switch", label: "Open a note by name", icon: "📄", keys: "⌘O", run: () => setPalette("notes") },
     { id: "search", label: "Search & ask the Gardener", icon: "🔎", keys: "⌘⇧F", run: () => setForageOpen(true) },
     { id: "today", label: "Go to Today", icon: "☀️", run: go("today") },
-    { id: "guide", label: "Open the Field Guide (what everything is)", icon: "❔", run: () => open({ kind: "guide" }) },
+    { id: "morning", label: "Morning brief (what's due, today's meetings)", icon: "🌅", run: go("morning") },
+    { id: "wrapup", label: "Wrap up my day (what you did, tomorrow's focus)", icon: "🌇", run: go("wrapup") },
+    { id: "tendall", label: "Tidy the whole garden now", icon: "🧑‍🌾", run: () => void api.tendNow(null).then(() => notify("Tidying the whole garden…")).catch((e) => notify(`Tidying failed: ${e}`)) },
+    { id: "guide", label: "Open Help (what everything is)", icon: "❔", run: () => open({ kind: "guide" }) },
     { id: "setup", label: "Set up Bloom (connect Calendar, Jira, GitHub; choose how to organize)", icon: "🌱", run: () => setSetupOpen(true) },
     { id: "garden", label: "Go to the Garden", icon: "🌻", run: go("garden") },
     { id: "scratchpad", label: "Go to the Scratchpad", icon: "📝", run: go("scratchpad") },
     { id: "review", label: "Go to Review", icon: "🔍", run: go("review") },
     { id: "inbox", label: "From the Gardener (suggestions, weeds to pull, what automations found)", icon: "📬", run: go("inbox") },
-    { id: "vines", label: "Go to Vines (connections between notes, edit many at once)", icon: "🪢", run: go("vines") },
+    { id: "vines", label: "Go to Links (connections between notes, edit many at once)", icon: "🪢", run: go("vines") },
     { id: "ideas", label: "Go to Ideas (changes, products, best practices, what's ahead)", icon: "💡", run: go("ideas") },
     { id: "talking", label: "Talking points for standup, planning, review, retro or refinement", icon: "🗣", run: go("talking") },
     { id: "listen", label: "Transcribe this meeting", icon: "🎙", run: () => startListening(seed && view.kind === "seed" ? seed.id : null) },
-    { id: "thorns", label: "Go to Thorns", icon: "🌵", run: go("thorns") },
-    { id: "practice", label: "Go to Cuttings", icon: "🪴", run: go("practice") },
-    { id: "workflows", label: "Go to Harvests (reports)", icon: "🧺", run: go("workflows") },
+    { id: "thorns", label: "Go to Friction (blockers, rework)", icon: "🌵", run: go("thorns") },
+    { id: "practice", label: "Go to Kept notes", icon: "🪴", run: go("practice") },
+    { id: "workflows", label: "Go to Reports", icon: "🧺", run: go("workflows") },
     { id: "insights", label: "Go to Insights", icon: "📊", run: go("insights") },
     { id: "ask", label: "Ask the Gardener about your notes (saved conversations)", icon: "🌿", run: go("ask") },
-    { id: "farmers", label: "Go to Farmers (people)", icon: "🧑‍🌾", run: go("farmers") },
-    { id: "themes", label: "Go to Themes", icon: "🏷️", run: go("themes") },
-    { id: "sprouts", label: "Go to Sprouts (to-dos)", icon: "🌿", run: go("sprouts") },
+    { id: "farmers", label: "Go to People", icon: "🧑‍🌾", run: go("farmers") },
+    { id: "themes", label: "Go to Tags", icon: "🏷️", run: go("themes") },
+    { id: "sprouts", label: "Go to To-dos", icon: "🌿", run: go("sprouts") },
     {
       id: "weekly",
       label: "Write this week's summary now",
       icon: "🗓️",
-      run: async () => {
-        notify("Writing your weekly summary…");
-        try {
-          const s = await api.writeReport("weekly", { kind: "all" });
-          setSeed(s);
-          setView({ kind: "seed", id: s.id });
-          refresh();
-        } catch (e) {
-          notify(`Couldn't write it: ${e}`);
-        }
-      },
+      run: () => void writeReport("weekly summary", () => api.writeReport("weekly", { kind: "all" })),
     },
     {
       id: "organize",
@@ -462,7 +478,7 @@ export default function App() {
     },
     {
       id: "settings",
-      label: "Open settings (Almanac)",
+      label: "Open Settings",
       icon: "⚙️",
       keys: "⌘,",
       run: () => {
@@ -472,9 +488,9 @@ export default function App() {
     },
     ...(view.kind === "seed" && seed
       ? [
-          { id: "tend", label: "Tend this note now", icon: "🧑‍🌾", run: () => tend() },
-          { id: "harvest", label: "Harvest this note", icon: "🧺", run: () => harvest() },
-          { id: "compost", label: "Compost this note", icon: "🍂", run: () => compost() },
+          { id: "tend", label: "Tidy this note now", icon: "🧑‍🌾", run: () => tend() },
+          { id: "harvest", label: "Summarize the last 7 days", icon: "🧺", run: () => harvest() },
+          { id: "compost", label: "Archive this note", icon: "🍂", run: () => compost() },
         ]
       : []),
   ];
@@ -504,16 +520,18 @@ export default function App() {
           seed={seed}
           slackStyleBold={almanac?.slack_style_bold ?? true}
           onSaved={(s) => {
-            setSeed(s);
+            adopt(s);
             refresh();
           }}
           onAction={onAction}
         />
         <SoilPanel
           seed={seed}
+          look={attention?.notes[seed.id]}
+          onRefresh={refresh}
           onOpenSeed={(id) => open({ kind: "seed", id })}
           onSeedChanged={(s) => {
-            setSeed(s);
+            adopt(s);
             refresh();
           }}
           onTend={tend}
@@ -528,12 +546,14 @@ export default function App() {
         key={`${view.plot}/${view.bed}`}
         bed={bed}
         sprouts={sprouts}
+        attention={attention}
+        onChanged={refresh}
         onOpen={(id) => open({ kind: "seed", id })}
         onNewSeedIn={(b) => plant(null, b)}
         onToggleSprout={toggleSprout}
       />
     ) : (
-      <div className="page muted">That bed is empty now.</div>
+      <div className="page muted">That topic is empty now.</div>
     );
   } else if (view.kind === "field") {
     main = (
@@ -550,7 +570,7 @@ export default function App() {
       </div>
     );
   } else if (view.kind === "ask") {
-    main = <AskView key={view.id ?? "new"} initial={view.id} onOpenSeed={(id) => open({ kind: "seed", id })} />;
+    main = <AskView almanac={almanac} key={view.id ?? "new"} initial={view.id} onOpenSeed={(id) => open({ kind: "seed", id })} />;
   } else if (view.kind === "insights") {
     main = (
       <InsightsView
@@ -600,6 +620,8 @@ export default function App() {
   } else if (view.kind === "workflows") {
     main = (
       <WorkflowsView
+        writing={report?.state === "writing"}
+        onWrite={writeReport}
         tree={tree}
         almanac={almanac}
         onAlmanac={setAlmanac}
@@ -615,7 +637,7 @@ export default function App() {
   } else if (view.kind === "ideas") {
     main = <IdeasView tree={tree} onOpenSeed={(id) => open({ kind: "seed", id })} onChanged={refresh} notify={notify} />;
   } else if (view.kind === "talking") {
-    main = <TalkingPointsView tree={tree} onOpenSeed={(id) => open({ kind: "seed", id })} notify={notify} />;
+    main = <TalkingPointsView almanac={almanac} role={almanac?.role} tree={tree} onOpenSeed={(id) => open({ kind: "seed", id })} notify={notify} />;
   } else if (view.kind === "inbox") {
     main = <FromGardener onNavigate={open} onChanged={refresh} notify={notify} />;
   } else if (view.kind === "review") {
@@ -650,11 +672,13 @@ export default function App() {
     main = (
       <SproutsView
         sprouts={sprouts}
+        attention={attention}
         showDone={showDone}
         setShowDone={setShowDone}
         onToggle={toggleSprout}
         onOpen={(id) => open({ kind: "seed", id })}
         onAllBloomed={() => open({ kind: "bloomed" })}
+        onChanged={refresh}
       />
     );
   } else if (view.kind === "guide") {
@@ -678,6 +702,10 @@ export default function App() {
           refresh();
         }}
         onHarvest={harvest}
+        onOrganize={() => {
+          setAlmanacTab("organize");
+          setAlmanacOpen(true);
+        }}
       />
     );
   } else {
@@ -686,14 +714,17 @@ export default function App() {
         tree={tree}
         onToggleSprout={toggleSprout}
         onGo={(kind) => open({ kind })}
-        onMulch={async (id) => {
-          await api.mulchSeeds([id], true);
-          notify("Resting under mulch. It wakes up when you write in it.");
-          refresh();
-        }}
+        attention={attention}
+        onTopic={openTopic}
+        onChanged={refresh}
         onOpen={(id) => open({ kind: "seed", id })}
         onNotesFor={(e) => plant(e)}
         onNewSeed={() => plant()}
+        onOrganize={() => {
+          setAlmanacTab("organize");
+          setSuggestTopics(true);
+          setAlmanacOpen(true);
+        }}
       />
     );
   }
@@ -722,6 +753,9 @@ export default function App() {
       </div>
       <Sidebar
         tree={tree}
+        attention={attention}
+        report={report}
+        onReport={readReport}
         view={view}
         sproutCount={sprouts.filter((s) => !s.done).length}
         nudgeCount={nudgeCount}
@@ -734,7 +768,7 @@ export default function App() {
         onSwitch={() => setPalette("notes")}
           onForage={() => setForageOpen(true)}
         onAlmanac={() => {
-          setAlmanacTab("organize");
+          setAlmanacTab("settings");
           setAlmanacOpen(true);
         }}
         organize={organizeJob}
@@ -762,7 +796,7 @@ export default function App() {
             notify(await api.syncNow().catch((e) => `Sync failed: ${e}`))
           }
           onTend={() =>
-            api.tendNow(null).then(() => notify("Tending the whole garden…"))
+            api.tendNow(null).then(() => notify("Tidying the whole garden…"))
           }
         />
       </main>
@@ -787,9 +821,11 @@ export default function App() {
       {almanacOpen && (
         <Almanac
           tab={almanacTab}
+          suggest={suggestTopics}
           tree={tree}
           onClose={() => {
             setAlmanacOpen(false);
+            setSuggestTopics(false);
             // A theme tried but not saved goes back to the saved one.
             applyTheme(almanac?.theme ?? "system");
           }}
@@ -805,6 +841,7 @@ export default function App() {
             if (a) setAlmanac(a);
             refresh();
           }}
+          onWrite={() => void plant()}
           onOpenGuide={() => open({ kind: "guide" })}
           onAlmanac={() => setAlmanacOpen(true)}
         />
@@ -822,7 +859,7 @@ function viewName(v: View, tree: GardenTree | null): string {
       return `“${all.find((s) => s.id === v.id)?.title || "a note"}”`;
     }
     case "bed":
-      return tree?.plots.find((p) => p.slug === v.plot)?.beds.find((b) => b.slug === v.bed)?.title ?? "a bed";
+      return tree?.plots.find((p) => p.slug === v.plot)?.beds.find((b) => b.slug === v.bed)?.title ?? "a topic";
     case "field":
       return tree?.plots.find((p) => p.slug === v.plot)?.title ?? "a field";
     case "farmer":
@@ -830,11 +867,11 @@ function viewName(v: View, tree: GardenTree | null): string {
     case "theme":
       return `#${v.slug}`;
     case "list":
-      return v.which === "seedbed" ? "Seedbed" : v.which === "harvests" ? "Harvests" : "Compost";
+      return v.which === "seedbed" ? "Unsorted" : v.which === "harvests" ? "Reports" : "Archive";
     case "workflows":
-      return "Harvests";
+      return "Reports";
     case "practice":
-      return "Cuttings";
+      return "Kept";
     default:
       return v.kind.charAt(0).toUpperCase() + v.kind.slice(1);
   }

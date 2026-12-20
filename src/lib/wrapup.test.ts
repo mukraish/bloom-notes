@@ -34,5 +34,6 @@ describe("plainSprout", () => {
     const { plainSprout, focusText } = await import("./wrapup");
     expect(plainSprout("Sketch it with [@Elena Vasquez](person:elena-vasquez) [Dec 22](date:2026-12-22)")).toBe("Sketch it with @Elena Vasquez");
     expect(focusText("Order gifts [Dec 22](date:2026-12-22)")).toBe("Order gifts");
+    expect(focusText("Renew passport due [Dec 1](date:2026-12-01)")).toBe("Renew passport");
   });
 });

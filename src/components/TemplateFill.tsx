@@ -70,23 +70,23 @@ export function TemplateFill({ seedId, template, onInsert, onCancel }: { seedId:
         </span>
       </div>
       <div className="template-fields">
-        {blanks.map((b) => (
+        {blanks.map((b, i) => (
           <label key={b.label} className={`template-field ${b.kind}`}>
             <span>
               {b.label}
               {suggested.has(b.label) && <span title="Suggested by the Gardener"> ✨</span>}
             </span>
             {b.kind === "list" ? (
-              <textarea rows={2} placeholder="One per line" value={answers[b.label] ?? ""} onChange={(e) => set(b.label, e.target.value)} />
+              <textarea rows={2} autoFocus={i === 0} placeholder="One per line" value={answers[b.label] ?? ""} onChange={(e) => set(b.label, e.target.value)} />
             ) : (
-              <input placeholder={b.hint} value={answers[b.label] ?? ""} onChange={(e) => set(b.label, e.target.value)} />
+              <input autoFocus={i === 0} placeholder={b.hint} value={answers[b.label] ?? ""} onChange={(e) => set(b.label, e.target.value)} />
             )}
           </label>
         ))}
       </div>
       <div className="row-actions">
         <button type="submit" className="small">
-          Insert {filled ? `with ${filled} ${filled === 1 ? "answer" : "answers"}` : "the template"}
+          {filled ? "Add to the note" : "Add it blank"}
         </button>
         <button type="button" className="ghost small" onClick={onCancel}>
           Cancel

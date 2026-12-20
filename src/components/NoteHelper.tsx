@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { api } from "../lib/api";
+import { roleFor } from "../lib/roles";
 import { markdownToHtml } from "../editor/markdown";
 import type { NoteContext, NoteTool, Strategy, StrategyGuide } from "../lib/types";
 
@@ -14,8 +15,9 @@ function strategyGuide() {
   // your own templates (_templates/ in the garden) first, then the strategy's
   cache ??= Promise.all([api.getAlmanac(), api.strategies(), api.templates().catch(() => [])]).then(([a, gs, mine]) => {
     const g = gs.find((x) => x.key === a.strategy);
-    const names = new Set(mine.map((t) => t.name.toLowerCase()));
-    return { strategy: a.strategy, guide: g && { ...g, templates: [...mine, ...g.templates.filter((t) => !names.has(t.name.toLowerCase()))] } };
+    const own = [...mine, ...(roleFor(a.role)?.templates ?? []).filter((t) => !mine.some((m) => m.name.toLowerCase() === t.name.toLowerCase()))];
+    const names = new Set(own.map((t) => t.name.toLowerCase()));
+    return { strategy: a.strategy, guide: g && { ...g, templates: [...own, ...g.templates.filter((t) => !names.has(t.name.toLowerCase()))] } };
   });
   return cache;
 }
@@ -49,7 +51,7 @@ export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean,
   const out: Nudge[] = [];
   // A 1:1 is a conversation: it gets talking points and follow-ups, not a value or a next action.
   const conversation = kind === "one-on-one" || kind === "meeting";
-  if (kind === "one-on-one" && !/^#+\s*talking points/im.test(body)) {
+  if (kind === "one-on-one" && !/^#+\s*(talking points|what I'm working on|how things are going)/im.test(body)) {
     out.push({ id: "talking", text: `Talking points${who ? ` for ${who}` : ""}: from your work together, open asks either way, and last time.`, tool: "talking" });
   }
   if (words < 25) return out;
@@ -80,7 +82,7 @@ function meetingNudges(body: string, hasMeeting: boolean, kind: NoteContext["kin
     out.push({ id: "actions", text: "No action items yet. Who's doing what, by when?", action: { label: "Add Action items", markdown: "**Action items**\n- [ ] ", at: "end" } });
   }
   if (words > 60 && !/\]\(person:|(^|\s)@\w/.test(body) && !/\]\(theme:|(^|\s)#[A-Za-z]/.test(body)) {
-    out.push({ id: "tag", text: "Tag a #theme or @mention people, so this shows up on their pages and in search." });
+    out.push({ id: "tag", text: "Add a #tag or @mention people, so this shows up on their pages and in search." });
   }
   return out;
 }
@@ -99,7 +101,7 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
   const nudges = useMemo(() => {
     if (!info) return [];
     const out: Nudge[] = practice ? [] : nudgesFor(body, info.strategy, hasMeeting, kind, who);
-    if (!practice && onPractice && looksLikePractice(body, hasMeeting)) {
+    if (!practice && onPractice && kind === "note" && looksLikePractice(body, hasMeeting)) {
       out.unshift({ id: "practice", text: "This reads like something to keep practicing. Have its points come back on Today, spaced out?", practice: true });
     }
     return out.filter((n) => !hidden.has(n.id));

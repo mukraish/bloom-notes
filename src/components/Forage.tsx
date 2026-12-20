@@ -6,11 +6,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { loadRecent, remember, saveRecent } from "../lib/recent";
-import type { Conversation, FarmerSummary, SearchHit, ThemeSummary } from "../lib/types";
+import type { Attention, Conversation, FarmerSummary, SearchHit, Standing, ThemeSummary } from "../lib/types";
 import { renderCited } from "./Converse";
+import { STANDING } from "./Focus";
+import { formatDay } from "../lib/format";
 import { richClick } from "./Rich";
 
-type Row = { kind: "recent"; q: string } | { kind: "ask" } | { kind: "seed"; hit: SearchHit } | { kind: "farmer"; f: FarmerSummary } | { kind: "theme"; t: ThemeSummary };
+type Row = { kind: "recent"; q: string } | { kind: "ask" } | { kind: "seed"; hit: SearchHit; similar?: boolean } | { kind: "farmer"; f: FarmerSummary } | { kind: "theme"; t: ThemeSummary };
 
 interface Props {
   onOpen: (id: string) => void;
@@ -30,6 +32,10 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
   const [recent, setRecent] = useState<string[]>(loadRecent);
+  const [attention, setAttention] = useState<Attention | null>(null);
+  useEffect(() => {
+    api.attention().then(setAttention).catch(() => undefined);
+  }, []);
 
   /** Keeps a search at the top of the history. */
   const note = (q: string) => {
@@ -63,10 +69,12 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
     const q = query.trim();
     if (!q) {
       // An empty box lists recent searches, newest first.
-      setRows(recent.map((r) => ({ kind: "recent" as const, q: r })));
+      // …after the notes you keep coming back to: likely the one you want.
+      setRows([...(attention?.warm ?? []).slice(0, 5).map((s) => ({ kind: "seed" as const, hit: { id: s.id, title: s.title, bed: s.bed, snippet: "", updated: s.updated } })), ...recent.map((r) => ({ kind: "recent" as const, q: r }))]);
       setSelected(0);
       return;
     }
+    let stale = false;
     const t = window.setTimeout(async () => {
       const out: Row[] = [];
       const words = q.split(/\s+/);
@@ -90,11 +98,25 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
           out.push(...hits.map((hit) => ({ kind: "seed" as const, hit })));
         }
       }
-      setRows(out);
+      if (stale) return;
+      // A note that matches comes before asking, unless you asked a question.
+      const asks = q.endsWith("?") || !out.some((r) => r.kind === "seed");
+      const rows = asks ? out : [...out.filter((r) => r.kind !== "ask"), ...out.filter((r) => r.kind === "ask")];
+      setRows(rows);
       setSelected(0);
+      // Then the same thing said in other words, added below so nothing moves.
+      if (q.length < 4 || filtered || /^(@|#|in:|is:)/i.test(q)) return;
+      const also = await api.forageMeaning(q).catch(() => []);
+      if (stale) return;
+      const have = new Set(rows.flatMap((r) => (r.kind === "seed" ? [r.hit.id] : [])));
+      const fresh = also.filter((h) => !have.has(h.id));
+      if (fresh.length) setRows([...rows, ...fresh.map((hit) => ({ kind: "seed" as const, hit, similar: true }))]);
     }, 120);
-    return () => window.clearTimeout(t);
-  }, [query, recent]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      stale = true;
+      window.clearTimeout(t);
+    };
+  }, [query, recent, attention]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (row?: Row) => {
     if (!row) return;
@@ -113,7 +135,7 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
         <input
           autoFocus
-          placeholder="Forage… or ask a question  ·  @sam  #hiring  in:bed  is:open  is:high  is:thorn"
+          placeholder="Search… or ask a question  ·  @sam  #hiring  in:topic  is:open  is:high  is:thorn"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -157,7 +179,7 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
                   <div className="ask-sources">
                     {answer.sources.map((s, i) => (
                       <button key={s.id} className="chip-button" onClick={() => (onOpen(s.id), onClose())}>
-                        [{i + 1}] {s.title || "Untitled seed"}
+                        [{i + 1}] {s.title || "Untitled"}
                       </button>
                     ))}
                   </div>
@@ -167,6 +189,7 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
           </div>
         )}
         <div className="palette-results">
+          {!query.trim() && rows[0]?.kind === "seed" && <div className="palette-section">You keep coming back to</div>}
           {rows[0]?.kind === "recent" && !answer && !asking && (
             <div className="palette-section">
               <span>Recent</span>
@@ -207,8 +230,13 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
               ) : r.kind === "seed" ? (
                 <>
                   <div>
-                    <strong>{r.hit.title || "Untitled seed"}</strong>
-                    {r.hit.bed && <span className="muted small-text"> · {r.hit.bed}</span>}
+                    <strong>{r.hit.title || "Untitled"}</strong>
+                    <span className="muted small-text">
+                      {r.hit.bed ? ` · ${attention?.topics.find((t) => t.key.endsWith(`/${r.hit.bed}`))?.title ?? r.hit.bed}` : ""}
+                      {r.hit.updated ? ` · ${formatDay(r.hit.updated)}` : ""}
+                      {r.similar ? " · similar meaning" : ""}
+                    </span>
+                    <StandingPill standing={attention?.notes[r.hit.id]?.standing} />
                   </div>
                   {/* Snippets come from SQLite FTS with only <b> highlighting. */}
                   <div className="muted snippet" dangerouslySetInnerHTML={{ __html: sanitizeSnippet(r.hit.snippet) }} />
@@ -236,6 +264,11 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       </div>
     </div>
   );
+}
+
+function StandingPill({ standing }: { standing?: Standing }) {
+  if (!standing || standing === "open") return null;
+  return <span className={`standing-pill ${standing}`}>{`${STANDING[standing].icon} ${STANDING[standing].label}`}</span>;
 }
 
 /** Escape everything, then allow back only the <b> tags used for highlighting. */

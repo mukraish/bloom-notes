@@ -182,7 +182,7 @@ function KeepCardView({ card, onOpen, onPatch, onTick, onLabel, onPractice }: {
             #{l}
           </button>
         ))}
-        {card.place && <span className="keep-chip plain" title="The bed it's in">🌿 {card.place}</span>}
+        {card.place && <span className="keep-chip plain" title="The topic it's in">🌿 {card.place}</span>}
       </div>
       <div className="keep-tools" onClick={(e) => e.stopPropagation()}>
         <button title="Remind me" onClick={() => setTool(tool === "remind" ? null : "remind")}>🔔</button>
@@ -190,7 +190,7 @@ function KeepCardView({ card, onOpen, onPatch, onTick, onLabel, onPractice }: {
         <button title={card.practice ? "Stop practicing" : "Practice it: its points come back, spaced out"} className={card.practice ? "on" : ""} onClick={() => onPatch({ practice: !card.practice })}>
           🔁
         </button>
-        <button title="Take it out of Cuttings (the note stays)" onClick={() => onPatch({ kept: false, practice: false })}>🗄</button>
+        <button title="Stop keeping it here (the note stays)" onClick={() => onPatch({ kept: false, practice: false })}>🗄</button>
       </div>
       {tool === "color" && (
         <Palette
@@ -324,7 +324,7 @@ export function KeepView({ onOpenSeed, notify, onChanged }: { onOpenSeed: (id: s
   const patch = async (id: string, p: KeepPatch) => {
     try {
       await api.keepSet(id, p);
-      if (p.kept === false) notify("Out of Cuttings. The note is still in your garden.");
+      if (p.kept === false) notify("Taken off this page. The note is still in your garden.");
       changed();
     } catch (e) {
       notify(String(e));
@@ -361,10 +361,10 @@ export function KeepView({ onOpenSeed, notify, onChanged }: { onOpenSeed: (id: s
     <div className="page keep-page">
       <div className="page-head">
         <div>
-          <h1>🪴 Cuttings</h1>
+          <h1>🪴 Kept notes</h1>
           <p className="muted">Things to hold on to rather than finish: sayings, products, links, personal bits. Pin, colour, label and set reminders.</p>
         </div>
-        <input className="keep-search" placeholder="🔍 Search cuttings" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="keep-search" placeholder="🔍 Search kept notes" value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
 
       <Composer onKept={changed} />
@@ -435,7 +435,7 @@ export function KeepView({ onOpenSeed, notify, onChanged }: { onOpenSeed: (id: s
 
       {shown.length === 0 ? (
         <p className="muted keep-empty">
-          {board.cards.length ? "Nothing matches." : "No cuttings yet. Take a note above, or press 🪴 Cutting in any note's header to add it here."}
+          {board.cards.length ? "Nothing matches." : "No kept notes yet. Take a note above, or press 🪴 Keep in any note's header to add it here."}
         </p>
       ) : (
         <>

@@ -4,20 +4,24 @@
 
 import { useEffect, useState } from "react";
 import { api, openExternal } from "../lib/api";
-import type { BedRef, CalendarEvent, Seed } from "../lib/types";
+import type { Attention, BedRef, CalendarEvent, Seed } from "../lib/types";
 import { MeetingPicker } from "./MeetingPicker";
+import { Evidence } from "./Evidence";
+import { FocusControl } from "./Focus";
 import { VinesPanel } from "./VinesPanel";
 import { formatTime } from "../lib/format";
 
 interface Props {
   seed: Seed;
+  look?: Attention["notes"][string];
+  onRefresh: () => void;
   onOpenSeed: (id: string) => void;
   onSeedChanged: (seed: Seed) => void;
   onTend: () => void;
   onCompost: () => void;
 }
 
-export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }: Props) {
+export function SoilPanel({ seed, look, onRefresh, onOpenSeed, onSeedChanged, onTend, onCompost }: Props) {
   const [beds, setBeds] = useState<BedRef[]>([]);
   const [picking, setPicking] = useState(false);
   const event = seed.soil.event;
@@ -36,7 +40,28 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }
     api.beds().then(setBeds).catch(() => setBeds([]));
   }, [seed.bed]);
 
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  const [areas, setAreas] = useState<[string, string][]>([]);
+  const [area, setArea] = useState("");
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    if (naming && areas.length === 0) api.topicAreas().then((a) => (setAreas(a), setArea(a[0]?.[0] ?? ""))).catch(() => undefined);
+  }, [naming, areas.length]);
+  const plant = async () => {
+    try {
+      onSeedChanged(await api.newTopic(seed.id, name, area || null));
+      setNaming(false);
+      setName("");
+      setProblem("");
+      setBeds(await api.beds());
+    } catch (e) {
+      setProblem(String(e));
+    }
+  };
+
   const move = async (value: string) => {
+    if (value === "+new") return setNaming(true);
     const ref = beds.find((b) => `${b.plot}/${b.slug}` === value);
     const moved = await api.moveSeed(seed.id, ref?.plot ?? null, ref?.slug ?? null);
     onSeedChanged(moved);
@@ -44,8 +69,17 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }
 
   return (
     <aside className="soil">
+      {seed.plot === "harvests" ? (
+        <section>
+          <Evidence seedId={seed.id} onOpen={onOpenSeed} refreshKey={seed.body} />
+        </section>
+      ) : (
+        <section>
+          <FocusControl target={seed.id} standing={look?.standing ?? "open"} own={look?.own ?? false} onChanged={onRefresh} />
+        </section>
+      )}
       <section>
-        <h3>Soil</h3>
+        <h3>Soil <span className="nav-plain">where it came from</span></h3>
         {event ? (
           <div className="card event-card">
             <div className="event-title">
@@ -119,15 +153,46 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }
       </section>
 
       <section>
-        <h3>Planted in</h3>
+        <h3>Planted in <span className="nav-plain">its topic</span></h3>
         <select value={seed.bed ? `${seed.plot}/${seed.bed}` : ""} onChange={(e) => move(e.target.value)}>
-          <option value="">Seedbed (let the Gardener decide)</option>
+          <option value="">Unsorted (let the Gardener decide)</option>
           {beds.map((b) => (
             <option key={`${b.plot}/${b.slug}`} value={`${b.plot}/${b.slug}`}>
               {b.title}
             </option>
           ))}
+          <option value="+new">＋ New topic…</option>
         </select>
+        {beds.length === 0 && !naming && <p className="muted small-text">No topics yet. Make one here, or leave it in Unsorted: the Gardener suggests topics once there are a few notes.</p>}
+        {naming && (
+          <form
+            className="new-topic"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void plant();
+            }}
+          >
+            <input autoFocus value={name} placeholder="Name, e.g. Hiring or Q1 planning" aria-label="New topic name" onChange={(e) => setName(e.target.value)} />
+            {areas.length > 1 && (
+              <select value={area} aria-label="Where it goes" onChange={(e) => setArea(e.target.value)}>
+                {areas.map(([k, t]) => (
+                  <option key={k} value={k}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="row-actions">
+              <button className="small" type="submit" disabled={!name.trim()}>
+                Make it
+              </button>
+              <button className="ghost small" type="button" onClick={() => (setNaming(false), setProblem(""))}>
+                Cancel
+              </button>
+            </div>
+            {problem && <p className="warn small-text">{problem}</p>}
+          </form>
+        )}
         {seed.markers.length > 0 && (
           <div className="soil-row">
             {seed.markers.map((m) => (
@@ -144,7 +209,10 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }
           <h3>The Gardener suggests</h3>
           {seed.suggested_sprouts.map((sp, i) => (
             <div key={i} className="gardener-suggestion">
-              <span>🌱 {sp.text}</span>
+              <span>
+                🌱 {sp.text}
+                {sp.due && <span className="muted small-text"> · by {new Date(`${sp.due}T12:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>}
+              </span>
               <button
                 className="small"
                 onClick={async () => onSeedChanged(await api.acceptSuggestedSprout(seed.id, i))}
@@ -162,12 +230,12 @@ export function SoilPanel({ seed, onOpenSeed, onSeedChanged, onTend, onCompost }
       <VinesPanel seedId={seed.id} version={`${seed.tended}|${seed.updated}`} onOpenSeed={onOpenSeed} />
 
       <section className="soil-actions">
-        <button onClick={onTend}>🪴 Tend now</button>
-        <button className="ghost" onClick={onCompost}>
-          🍂 Compost
+        <button onClick={onTend} title="The Gardener names this note, tags it and looks for to-dos. It never changes what you wrote.">🪴 Tidy now</button>
+        <button className="ghost" onClick={onCompost} title="Put this note away. You can bring it back from the Archive.">
+          🍂 Archive <span className="nav-plain">archive</span>
         </button>
         <div className="muted small-text">
-          {seed.tended ? `Tended ${formatTime(seed.tended, true)}` : "Not tended yet"}
+          {seed.tended ? `Tidied ${formatTime(seed.tended, true)}` : "The Gardener reads this a few minutes after you stop typing: it names it, tags it and looks for to-dos."}
         </div>
       </section>
     </aside>

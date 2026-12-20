@@ -169,7 +169,7 @@ export function Listening({ almanac, onAlmanac, openSeed, onOpen, notify }: { al
           <div className="dialog listen-consent" role="dialog" aria-label="Turn on transcribing" onClick={(e) => e.stopPropagation()}>
             <h2>🎙 Turn on transcribing?</h2>
             <Statement service={settings.service} />
-            <p className="muted small-text">macOS will ask to let Bloom use the microphone, and to hear other apps for the far side of a call. Turn it off any time in the Almanac.</p>
+            <p className="muted small-text">macOS will ask to let Bloom use the microphone, and to hear other apps for the far side of a call. Turn it off any time in Settings.</p>
             <span className="row-actions">
               <button
                 onClick={async () => {

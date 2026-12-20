@@ -1,10 +1,11 @@
 //! Talking points for a team's regular meetings: standup, sprint planning,
-//! review, retrospective and refinement. What was done, what's due and what's
+//! review, retrospective, refinement, and updates to leadership or other teams. What was done, what's due and what's
 //! in the way come straight from your to-dos and thorns; the Gardener adds
 //! points from your notes, each with the note it came from. 1:1s are never
 //! used: what's said there isn't for the team. Keep in step with src/lib/agile.ts.
 
 use crate::app::App;
+use crate::cite::{self, Tense};
 use crate::error::Result;
 use crate::model::{Seed, Sprout};
 use crate::quality::{covered, same_todo, words};
@@ -66,6 +67,39 @@ const CEREMONIES: &[Ceremony] = &[
             ("next", "Needs refining", "open work that is vague: no owner, date or clear finish", false),
             ("big", "Too big, split it", "work that is really several pieces, and what the pieces are", true),
             ("ask", "Questions to settle", "what has to be answered before someone can start", true),
+        ],
+    },
+    Ceremony {
+        key: "leadership",
+        name: "Leadership update",
+        days: 14,
+        sections: &[
+            ("done", "What moved", "outcomes delivered, with their numbers", false),
+            ("stuck", "At risk", "what could slip or is stuck, and what it affects", false),
+            ("ask", "Decisions and help needed", "what leadership has to decide or unblock, and by when", true),
+            ("next", "Coming up", "the next dates that matter", false),
+        ],
+    },
+    Ceremony {
+        key: "crossteam",
+        name: "Cross-team sync",
+        days: 21,
+        sections: &[
+            ("next", "Dates to confirm", "milestones and hand-offs coming up", false),
+            ("wait", "What we need from others", "work, answers or approvals another team or person owes us", false),
+            ("owe", "What others need from us", "work, answers or approvals we owe another team or person", false),
+            ("stuck", "Risks to raise", "dependencies that could slip", false),
+        ],
+    },
+    Ceremony {
+        key: "design",
+        name: "Design review",
+        days: 45,
+        sections: &[
+            ("goal", "The problem", "what is being solved, and for whom", false),
+            ("options", "Options on the table", "the approaches in the notes, each with what it costs or gives up", false),
+            ("stuck", "Risks and unknowns", "what could go wrong, and what nobody has checked yet", false),
+            ("ask", "What to decide", "the decisions this review has to make", true),
         ],
     },
 ];
@@ -133,7 +167,7 @@ pub async fn talking_points(app: &App, key: &str, scope: Scope) -> Result<ToolRe
     let days = if key == "standup" && now.weekday() == chrono::Weekday::Mon { 3 } else { c.days };
     let since = (now - Duration::days(days)).format("%Y-%m-%d").to_string();
     let soon = (now + Duration::days(if key == "standup" { 0 } else { 14 })).format("%Y-%m-%d").to_string();
-    let public = |s: &Seed| !App::is_one_on_one(s) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT) && !crate::app::is_draft(s);
+    let public = |s: &Seed| App::shareable(s);
     let wide: HashMap<String, Seed> = gather(app, &scope, 3650)?.into_iter().filter(public).map(|s| (s.id.clone(), s)).collect();
     let recent: Vec<Seed> = gather(app, &scope, days.max(2))?.into_iter().filter(public).collect();
 
@@ -172,21 +206,21 @@ pub async fn talking_points(app: &App, key: &str, scope: Scope) -> Result<ToolRe
     // The Gardener reads the recent notes for what the to-dos don't say.
     let mut helped = false;
     if !recent.is_empty() && crate::gardener::check(app).await.ok {
-        let read: Vec<&Seed> = recent.iter().take(14).collect();
-        let each = (12000 / read.len()).clamp(500, 1800);
-        let notes: String = read.iter().enumerate().map(|(i, s)| format!("\n[{}] {} ({})\n{}\n", i + 1, s.title, &s.updated[..10.min(s.updated.len())], s.body.chars().take(each).collect::<String>())).collect();
+        let read: &[Seed] = &recent[..recent.len().min(14)];
+        let numbered = cite::number(read, 12000);
+        let notes = &numbered.text;
         let have: String = c.sections.iter().flat_map(|(k, t, ..)| points[k].iter().map(move |p| format!("- {t}: {}\n", p.text))).collect();
         let props: serde_json::Map<String, serde_json::Value> = c
             .sections
             .iter()
-            .map(|(k, _, what, _)| (k.to_string(), serde_json::json!({ "type": "array", "description": what, "maxItems": 3, "items": { "type": "object", "properties": { "text": { "type": "string" }, "note": { "type": "integer" } }, "required": ["text", "note"] } })))
+            .map(|(k, _, what, _)| (k.to_string(), cite::points_schema(what, 3)))
             .collect();
         let schema = serde_json::json!({ "type": "object", "properties": props, "required": c.sections.iter().map(|s| s.0).collect::<Vec<_>>() });
         let prompt = format!(
-            "Today is {}. I'm getting ready for my team's {}. My notes from the last {days} days:\n{notes}\n\nAlready on my list:\n{}\n\
+            "Today is {}. I'm getting ready for my team's {}. My notes from the last {days} days, with every line numbered (`- [ ]` is an open to-do):\n{notes}\n\nAlready on my list:\n{}\n\
              Add what I should raise, at most 3 points a section:\n{}\n\
              Each point: `text`, under 16 words, specific (name the system, ticket, person or number), said the way I'd say it out loud; \
-             `note`, the number of the note it comes from. A note whose title says it's done is finished work: use it only for what went well or got done, never as a goal or next step. Don't repeat my list or say the same thing twice. Leave a section empty rather than fill it with something vague.",
+             `lines`, the numbers of the lines it comes from. Keep who does what for whom exactly as written, and never say something planned is done. A note whose title says it's done is finished work: use it only for what went well or got done, never as a goal or next step. Don't repeat my list or say the same thing twice. Leave a section empty rather than fill it with something vague.",
             now.format("%Y-%m-%d (%A)"),
             c.name.to_lowercase(),
             if have.is_empty() { "(nothing)\n" } else { &have },
@@ -198,10 +232,17 @@ pub async fn talking_points(app: &App, key: &str, scope: Scope) -> Result<ToolRe
                 helped = true;
                 for (k, _, _, beyond) in c.sections {
                     for x in v[*k].as_array().into_iter().flatten().take(3) {
-                        let (Some(t), Some(n)) = (x["text"].as_str().map(str::trim), x["note"].as_u64()) else { continue };
-                        let Some(src) = (n as usize).checked_sub(1).and_then(|i| read.get(i)) else { continue };
+                        let Some(t) = x["text"].as_str().map(str::trim) else { continue };
+                        let lines = cite::lines_of(x);
+                        // What the notes say must be there line for line; a goal or a question to ask only has to fit its note.
+                        let tense = if matches!(*k, "done" | "value" | "well") { Tense::Done } else { Tense::Any };
+                        let from = if *beyond { numbered.note(&lines).filter(|s| cite::plausible(t, s)) } else { numbered.supports(t, &lines, tense) };
+                        let Some(src) = from else { continue };
                         let body = format!("{} {}", src.title, src.body);
-                        let fits = covered(&words(t), &words(&body)) >= if *beyond { 0.25 } else { 0.5 };
+                        // What I owe isn't something to ask others for.
+                        let low = format!("{} ", t.to_lowercase().trim_end_matches('.'));
+                        let mine = low.starts_with("i owe") || low.contains(" from us ") || low.contains(" from me ");
+                        let fits = !(*k == "wait" && mine) && (!*beyond || covered(&words(t), &words(&body)) >= 0.25);
                         if (matches!(*k, "goal" | "next" | "pull" | "try") && finished(&src.title)) || no_blocker(t) {
                             continue;
                         }

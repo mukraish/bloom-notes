@@ -18,6 +18,8 @@ interface MenuProps {
   items: MenuItem[];
   command: (item: MenuItem) => void;
   empty: string;
+  /** Show nothing, rather than `empty`, once what's typed matches nothing. */
+  quiet?: boolean;
 }
 
 export interface MenuHandle {
@@ -25,7 +27,7 @@ export interface MenuHandle {
 }
 
 export const SuggestionMenu = forwardRef<MenuHandle, MenuProps>(function SuggestionMenu(
-  { items, command, empty },
+  { items, command, empty, quiet },
   ref,
 ) {
   const [selected, setSelected] = useState(0);
@@ -50,6 +52,7 @@ export const SuggestionMenu = forwardRef<MenuHandle, MenuProps>(function Suggest
     },
   }));
 
+  if (!items.length && quiet) return null;
   return (
     <div className="suggest-menu" role="listbox">
       {items.length === 0 && <div className="suggest-empty">{empty}</div>}
@@ -75,7 +78,7 @@ export const SuggestionMenu = forwardRef<MenuHandle, MenuProps>(function Suggest
 });
 
 /** Builds the `render` option for a TipTap Suggestion. */
-export function menuRenderer(empty: string): SuggestionOptions<MenuItem>["render"] {
+export function menuRenderer(empty: string, quietWhenTyping = false): SuggestionOptions<MenuItem>["render"] {
   return () => {
     let renderer: ReactRenderer<MenuHandle, MenuProps> | null = null;
 
@@ -96,6 +99,7 @@ export function menuRenderer(empty: string): SuggestionOptions<MenuItem>["render
       items: props.items,
       command: (item) => props.command(item),
       empty,
+      quiet: quietWhenTyping && props.query.trim().length > 0,
     });
 
     return {

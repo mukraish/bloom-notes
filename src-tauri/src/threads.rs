@@ -69,6 +69,68 @@ static FOLLOW_UP: Lazy<Regex> = Lazy::new(|| {
 static IDEA: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)(\bidea\b|\bwhat if\b|\bcould we\b|\bmaybe we\b|\bpropos(e|al)\b|\bpitch\b|\bconsider\b|\bexplore\b|\bwould be (nice|great|cool)\b|\bnice to have\b|\bspike\b|\bpoc\b)").unwrap());
 static DECISION: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)(\bdecided\b|\bdecision\b|\bagreed\b|\bgoing with\b|\bwe'?ll go\b|\bconsensus\b|\bapproved\b)").unwrap());
 
+/// "Not decided: Kafka", "no decision yet", "need to decide": still open.
+static UNDECIDED: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(\b(not|never|un|hasn['’]t|haven['’]t|isn['’]t|wasn['’]t|didn['’]t|nothing|no)\b[\w\s]{0,20}\b(decided|decision|agreed|approved|consensus)\b|\bundecided\b|\b(need|needs|have|has|waiting) (to|for|on) (be |get |a |the )?(decided?|decision|agreed?|approv(ed|al))\b|\bdecision\b[^.]{0,30}\b(pending|needed|by|due)\b)").unwrap()
+});
+static SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*(#{1,6}\s+\S|\*\*[^*]+\*\*:?\s*$)").unwrap());
+
+/// What was decided in a note, in its own words: lines that say so, and
+/// whatever is listed under a "Decisions" heading. Open questions don't count.
+pub fn decisions(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let (mut under, mut in_code) = (false, false);
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || t.is_empty() {
+            continue;
+        }
+        if SECTION.is_match(line) {
+            let h = text::plain_inline(t).to_lowercase();
+            under = h.contains("decision") && !h.contains("open") && !h.contains("needed");
+            continue;
+        }
+        if OPEN_TODO.is_match(t) {
+            continue;
+        }
+        // Under the heading, a whole line is the decision; in prose, the sentence that says so.
+        for part in if under { vec![t] } else { text::sentences(t) } {
+            let plain = text::plain_text(part);
+            if UNDECIDED.is_match(&plain) || plain.ends_with('?') {
+                continue;
+            }
+            let listed = under && plain.split_whitespace().count() >= 2;
+            // A ticket on the line doesn't make it less of a decision.
+            let said = !t.starts_with('|') && plain.split_whitespace().count() >= 3 && DECISION.is_match(&plain);
+            if (listed || said) && !out.contains(&plain) {
+                out.push(plain);
+            }
+        }
+    }
+    out
+}
+
+/// What a note says is still to be decided, in its own words.
+pub fn undecided(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    // "Not decided." says nothing alone: it keeps the rest of its line.
+    let parts = |l| {
+        let s = text::sentences(l);
+        if s.iter().any(|p| UNDECIDED.is_match(p) && text::plain_text(p.trim()).split_whitespace().count() < 4) { vec![l] } else { s }
+    };
+    for part in body.lines().filter(|l| !DONE_TODO.is_match(l) && !SECTION.is_match(l)).flat_map(parts) {
+        let plain = text::plain_text(part.trim());
+        if (UNDECIDED.is_match(&plain) || (plain.ends_with('?') && plain.split_whitespace().count() >= 4)) && !out.contains(&plain) {
+            out.push(plain);
+        }
+    }
+    out
+}
+
 /// What a line is, if it's a thread at all.
 pub fn classify_line(line: &str) -> Option<ThreadKind> {
     let t = line.trim();
@@ -85,6 +147,9 @@ pub fn classify_line(line: &str) -> Option<ThreadKind> {
     }
     if OPEN_TODO.is_match(t) {
         return Some(ThreadKind::Todo);
+    }
+    if UNDECIDED.is_match(&plain) {
+        return Some(ThreadKind::Question);
     }
     if DECISION.is_match(&plain) {
         return Some(ThreadKind::Decision);
@@ -171,7 +236,7 @@ static FRICTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)(friction|pain ?poi
 /// What kind of thorn a line is, if it's one: a 🌵 you put there, or friction in its words.
 pub fn thorn_line(line: &str) -> Option<&'static str> {
     let t = line.trim();
-    if t.is_empty() || t.starts_with('#') || t.starts_with('|') || DONE_TODO.is_match(t) {
+    if t.is_empty() || SECTION.is_match(t) || t.starts_with('|') || DONE_TODO.is_match(t) {
         return None;
     }
     let plain = text::plain_text(t);
@@ -216,8 +281,12 @@ pub fn thorns_in(seed: &Seed) -> Vec<Thread> {
         if in_code {
             continue;
         }
-        let Some(cat) = thorn_line(line) else { continue };
-        let txt = text::plain_text(line.trim().trim_start_matches(['-', '*', '+']).trim().trim_start_matches("[ ]").trim()).replace('🌵', "").trim().to_string();
+        // In a paragraph, only the sentence that says what's in the way.
+        let Some((cat, part)) = text::sentences(line).into_iter().find_map(|p| thorn_line(p).map(|c| (c, p))) else { continue };
+        if thorn_line(line).is_none() {
+            continue;
+        }
+        let txt = text::plain_text(part.trim().trim_start_matches(['-', '*', '+']).trim().trim_start_matches("[ ]").trim()).replace('🌵', "").trim().to_string();
         out.push(Thread {
             key: key(&seed.id, &format!("thorn {txt}")),
             seed_id: seed.id.clone(),
@@ -245,6 +314,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_questions_are_not_decisions() {
+        let body = "- Not decided: Kafka upgrade\n- Decided: pause migrations\n- Need a decision on SSO by Friday\n\n**Decisions**\n- SSO goes first\n- Budget approved, see PLAT-12\n\n**Next**\n- Who covers on call this week?\n- Book a room";
+        assert_eq!(decisions(body), vec!["Decided: pause migrations", "SSO goes first", "Budget approved, see PLAT-12"]);
+        assert_eq!(undecided(body), vec!["Not decided: Kafka upgrade", "Need a decision on SSO by Friday", "Who covers on call this week?"]);
+        assert_eq!(undecided("- Not decided. Tom to write up both options"), vec!["Not decided. Tom to write up both options"]);
+        assert_eq!(undecided("Call with Brightpay. Not decided yet whether we wait. Hugo sends it"), vec!["Not decided yet whether we wait."]);
+        assert_eq!(classify_line("- Not decided: the Kafka upgrade"), Some(ThreadKind::Question));
+        assert_eq!(classify_line("- We decided to pause migrations"), Some(ThreadKind::Decision));
+    }
+
+    #[test]
     fn spots_thorns() {
         assert_eq!(thorn_line("- now sales wants SSO in v1 too"), Some("scope-creep"));
         assert_eq!(thorn_line("- can we also add CSV export while we're at it"), Some("scope-creep"));
@@ -253,6 +333,9 @@ mod tests {
         assert_eq!(thorn_line("- cutover slipped 2 wks, had to redo the schema"), Some("rework"));
         assert_eq!(thorn_line("- 🌵 approvals take 3 sign-offs"), Some("friction"));
         assert_eq!(thorn_line("- [x] unblocked: waiting on legal"), None);
+        assert_eq!(thorn_line("**Waiting on others**"), None);
+        let prose = Seed { body: "We agreed to pilot in Leeds. The migration slipped a week, had to redo the plan. Marta approved $12,000".into(), ..Default::default() };
+        assert_eq!(thorns_in(&prose).iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), vec!["The migration slipped a week, had to redo the plan."]);
         assert_eq!(thorn_line("- shipped the beta to 3 customers"), None);
     }
 

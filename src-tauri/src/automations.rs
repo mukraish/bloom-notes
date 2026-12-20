@@ -81,11 +81,11 @@ const fn def(id: &'static str, group: &'static str, icon: &'static str, name: &'
 fn defs() -> Vec<Def> {
     vec![
         // The garden
-        Def { every: 15, ..def("tend", "garden", "🧑‍🌾", "Tend new notes", "Sort, name and tag notes you've written, and suggest to-dos and links.", When::Every) },
-        Def { at: "06:00", days: ALL_DAYS, ..def("summaries", "garden", "🌿", "Refresh summaries", "Rewrite every out-of-date field and bed summary (a few also refresh after each tend).", When::Daily) },
+        Def { every: 5, ..def("tend", "garden", "🧑‍🌾", "Tend new notes", "Sort, name and tag notes you've written, and suggest to-dos and links.", When::Every) },
+        Def { at: "06:00", days: ALL_DAYS, ..def("summaries", "garden", "🌿", "Refresh summaries", "Rewrite every out-of-date field and topic summary (a few also refresh after each tidy).", When::Daily) },
         Def { every: 30, ..def("sync", "garden", "☁️", "Back up to GitHub", "Commit and push your garden to your backup repository.", When::Every) },
         Def { on: false, weekday: 7, at: "08:00", amount: Some(("days untouched", 60)), ..def("mulch", "garden", "🍂", "Rest quiet notes", "Put notes you haven't touched in a while under mulch (no open to-dos, not pinned or kept). Writing in one wakes it.", When::Weekly) },
-        Def { on: false, at: "07:00", days: ALL_DAYS, ..def("tidy", "garden", "🧹", "Compost empty notes", "Move notes left empty for a day to compost (you can restore them).", When::Daily) },
+        Def { on: false, at: "07:00", days: ALL_DAYS, ..def("tidy", "garden", "🧹", "Archive empty notes", "Move notes left empty for a day in the archive (you can restore them).", When::Daily) },
         // Your day
         def("morning_brief", "day", "☀️", "Morning brief", "Yesterday, this week, today's meetings, focus and what's due.", When::Learned),
         def("wrapup", "day", "🌇", "End-of-day wrap-up", "What you did, filled in for you; add what's missing and tomorrow's focus.", When::Learned),
@@ -112,7 +112,7 @@ pub fn setting(a: &crate::almanac::Almanac, id: &str) -> AutoSetting {
     let Some(d) = defs().into_iter().find(|d| d.id == id) else {
         return stored.unwrap_or_default();
     };
-    // Before automations had their own settings, a few lived elsewhere in the Almanac.
+    // Before automations had their own settings, a few lived elsewhere in Settings.
     let legacy_on = match id {
         "tend" => a.auto_tend,
         "sync" => a.auto_sync,
@@ -336,7 +336,7 @@ pub async fn run(app: &App, id: &str) -> Result<Option<Outcome>> {
                 app.set_mulched(q, true)?;
             }
             app.emit("garden-changed");
-            (!quiet.is_empty()).then(|| Outcome { title: "Rested quiet notes 🍂".into(), body: format!("{} untouched for {} days are under mulch. Writing in one wakes it.", quiet.len(), s.amount), open: None })
+            (!quiet.is_empty()).then(|| Outcome { title: "Rested quiet notes 🍂".into(), body: format!("{} untouched for {} days are resting. Writing in one wakes it.", quiet.len(), s.amount), open: None })
         }
         "tidy" => {
             let cutoff = (Local::now() - Duration::days(1)).to_rfc3339();

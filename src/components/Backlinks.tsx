@@ -116,7 +116,7 @@ export function TitleClash({ seedId, title }: { seedId: string; title: string })
   if (!others.length) return null;
   const first = others[0];
   const merge = async () => {
-    if (!window.confirm(`Merge this note into “${first.title}” (${first.place})? This note's text is added to the end of it, and this one goes to the compost.`)) return;
+    if (!window.confirm(`Merge this note into “${first.title}” (${first.place})? This note's text is added to the end of it, and this one goes to the archive.`)) return;
     try {
       await api.graftSeed(seedId, first.id);
       toast("🪴 Merged.");

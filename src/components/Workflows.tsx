@@ -5,7 +5,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { AutomationsPanel } from "./Automations";
-import type { Almanac, GardenTree, Scope, Workflows } from "../lib/types";
+import { SmallModelNote } from "./Focus";
+import type { Almanac, GardenTree, Scope, Seed, Workflows } from "../lib/types";
 
 interface Props {
   tree: GardenTree | null;
@@ -14,6 +15,9 @@ interface Props {
   onOpenSeed: (id: string) => void;
   onOpenFarmer: (id: string) => void;
   notify: (msg: string) => void;
+  /** A report is being written, here or from anywhere else. */
+  writing: boolean;
+  onWrite: (title: string, write: () => Promise<Seed>) => Promise<void>;
 }
 
 function ago(iso?: string) {
@@ -22,7 +26,7 @@ function ago(iso?: string) {
   return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
 }
 
-export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props) {
+export function WorkflowsView({ tree, almanac, onOpenSeed, onOpenFarmer, notify, writing: busy, onWrite }: Props) {
   const [data, setData] = useState<Workflows | null>(null);
   const [scopeKey, setScopeKey] = useState("all");
   const [themes, setThemes] = useState<string[]>([]);
@@ -47,20 +51,13 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
     return kind === "all" ? { kind: "all" } : ({ kind, id } as Scope);
   };
 
-  const write = async (kind: string, s: Scope = scope()) => {
+  const write = (kind: string, s: Scope = scope()) => {
+    const name = data?.reports.find((k) => k.key === kind)?.name ?? "report";
     setWriting(kind);
-    try {
-      const seed = await api.writeReport(kind, s);
-      notify(`Wrote “${seed.title}”. It's in Harvests.`);
-      onOpenSeed(seed.id);
-    } catch (e) {
-      notify(String(e));
-    } finally {
-      setWriting(null);
-    }
+    void onWrite(name.toLowerCase(), () => api.writeReport(kind, s)).finally(() => setWriting(null));
   };
 
-  if (!data) return <div className="page muted">Loading harvests…</div>;
+  if (!data) return <div className="page muted">Loading reports…</div>;
   const harvests = [...(tree?.harvests ?? [])].sort((a, b) => b.created.localeCompare(a.created));
   const beds = (tree?.plots ?? []).flatMap((p) => p.beds.map((b) => ({ key: `${p.slug}/${b.slug}`, label: `${p.title} / ${b.title}` })));
 
@@ -68,11 +65,12 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
     <div className="page workflows">
       <div className="page-head">
         <div>
-          <h1>🧺 Harvests</h1>
+          <h1>🧺 Reports</h1>
           <p className="muted">Reports the Gardener writes from your notes: write one now, have them written on a schedule, and read past ones.</p>
         </div>
       </div>
 
+      <SmallModelNote almanac={almanac} task="writing" />
       {data.suggestions.length > 0 && (
         <section className="insight-card suggestions">
           <h3>🧭 You might be missing</h3>
@@ -83,7 +81,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
                   <span className={`pill ${s.kind === "habit" ? "" : "ok"}`}>{s.kind === "habit" ? "your habit" : "teams expect"}</span> {s.message}
                 </span>
                 {s.report ? (
-                  <button className="small" disabled={writing !== null} onClick={() => write(s.report!, { kind: "all" })}>
+                  <button className="small" disabled={busy} onClick={() => write(s.report!, { kind: "all" })}>
                     Write it
                   </button>
                 ) : s.farmer ? (
@@ -105,7 +103,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
             <select value={scopeKey} onChange={(e) => setScopeKey(e.target.value)}>
               <option value="all">Everything</option>
               {beds.length > 0 && (
-                <optgroup label="Beds">
+                <optgroup label="Topics">
                   {beds.map((b) => (
                     <option key={b.key} value={`bed:${b.key}`}>
                       {b.label}
@@ -114,7 +112,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
                 </optgroup>
               )}
               {themes.length > 0 && (
-                <optgroup label="Themes">
+                <optgroup label="Tags">
                   {themes.slice(0, 30).map((t) => (
                     <option key={t} value={`theme:${t}`}>
                       #{t}
@@ -136,7 +134,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
         </div>
         <div className="report-grid">
           {data.reports.map((r) => (
-            <button key={r.key} className="report-card" disabled={writing !== null} onClick={() => write(r.key)}>
+            <button key={r.key} className="report-card" disabled={busy} onClick={() => write(r.key)}>
               <div className="report-icon">{writing === r.key ? "⏳" : r.icon}</div>
               <strong>{r.name}</strong>
               <span className="muted small-text">{r.blurb}</span>
@@ -144,11 +142,11 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
             </button>
           ))}
         </div>
-        {writing && <div className="scratch-thinking">🌿 The Gardener is reading your notes and writing it…</div>}
+        {busy && <div className="scratch-thinking">🌿 The Gardener is writing. Carry on: it’ll be in the sidebar when it’s ready.</div>}
       </section>
 
       <section className="insight-card">
-        <h3>🧺 Your harvests · {harvests.length}</h3>
+        <h3>🧺 Your reports · {harvests.length}</h3>
         {harvests.length === 0 ? (
           <p className="muted small-text">None yet. Write one above, or turn on an automation below.</p>
         ) : (
@@ -156,7 +154,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
             {harvests.slice(0, showAll ? undefined : 12).map((s) => (
               <li key={s.id}>
                 <button className="link-button" onClick={() => onOpenSeed(s.id)}>
-                  {s.title || "Untitled harvest"}
+                  {s.title || "Untitled"}
                 </button>
                 <span className="muted small-text">{ago(s.created)}</span>
               </li>
@@ -173,7 +171,7 @@ export function WorkflowsView({ tree, onOpenSeed, onOpenFarmer, notify }: Props)
       <section className="insight-card">
         <h3>⏱ Automatic reports</h3>
         <AutomationsPanel tree={tree} notify={notify} only={["reports"]} />
-        <p className="muted small-text">Tending, backups, the morning brief, nudges and the rest are in Almanac → ⏱ Automations.</p>
+        <p className="muted small-text">Tidying, backups, the morning brief, nudges and the rest are in Settings → ⏱ Automations.</p>
       </section>
 
       <section className="insight-card">

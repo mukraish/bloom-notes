@@ -35,7 +35,7 @@ pub struct CloudModel {
 }
 
 impl Cloud {
-    /// The client for a provider named in the Almanac; `key` overrides the
+    /// The client for a provider named in Settings; `key` overrides the
     /// Keychain (for trying a key before saving it).
     pub fn for_provider(provider: &str, compatible_url: &str, key: Option<String>) -> Option<Cloud> {
         let (kind, base, secret, name) = match provider {
@@ -51,13 +51,13 @@ impl Cloud {
     /// What's missing before this can answer, if anything.
     pub fn missing(&self, model: &str) -> Option<String> {
         if self.base.is_empty() {
-            return Some("Add the server's address in the Almanac.".into());
+            return Some("Add the server's address in Settings.".into());
         }
         if self.key.is_empty() && self.kind == Kind::Anthropic || self.key.is_empty() && self.base == OPENAI_URL {
-            return Some(format!("Add your {} API key in the Almanac.", self.name));
+            return Some(format!("Add your {} API key in Settings.", self.name));
         }
         if model.trim().is_empty() {
-            return Some(format!("Pick a {} model in the Almanac.", self.name));
+            return Some(format!("Pick a {} model in Settings.", self.name));
         }
         None
     }
@@ -174,7 +174,7 @@ impl Cloud {
         let text = resp.text().await.unwrap_or_default();
         let detail = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or(text);
         match status.as_u16() {
-            401 | 403 => crate::bail!("{} didn't accept the API key ({status}). Check it in the Almanac.", self.name),
+            401 | 403 => crate::bail!("{} didn't accept the API key ({status}). Check it in Settings.", self.name),
             429 => crate::bail!("{} says you're over your limit or out of credit (429): {detail}", self.name),
             code => crate::bail!("{} said ({code}): {detail}", self.name),
         }

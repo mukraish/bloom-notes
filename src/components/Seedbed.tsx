@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Backlinks, TitleClash } from "./Backlinks";
 import { NoteHelper } from "./NoteHelper";
+import { datedTodos } from "../editor/dates";
+import { fillTemplate, spaced } from "../lib/templateFill";
 import { TemplateFill, type Template } from "./TemplateFill";
 import { NoteTools } from "./NoteTools";
 import { ListenPanel, startListening } from "./Listen";
@@ -13,8 +15,10 @@ import { TidyReview } from "./TidyReview";
 import { ReminderPicker, describeReminder, type Repeat } from "./ReminderPicker";
 import { seedbedExtensions } from "../editor/extensions";
 import { docToMarkdown, markdownToHtml } from "../editor/markdown";
-import { api } from "../lib/api";
+import { api, onBackendEvent } from "../lib/api";
 import type { NoteContext, Seed } from "../lib/types";
+import { AS_TYPED } from "../lib/typing";
+import { DATED_TEMPLATES, PRIVATE_TEMPLATES } from "../lib/roles";
 import type { AppAction } from "../editor/slashCommands";
 import type { View } from "./Sidebar";
 
@@ -40,7 +44,10 @@ const SAVE_DELAY_MS = 700;
 
 /** The first line of the body, used as a title until the Gardener names the
  * seed from what it's about (unless you type a title yourself). */
-function deriveTitle(markdown: string): string {
+/** What an unnamed private note is called: its name shows in the sidebar and on Today. */
+export const privateTitle = (created: string) => `Private note · ${new Date(created).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+
+export function deriveTitle(markdown: string): string {
   // A 1:1 starts with its template's "Their topics", which names nothing.
   if (/their topics/i.test(markdown) && /my topics/i.test(markdown)) return `1:1 · ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
   const first = markdown
@@ -48,7 +55,10 @@ function deriveTitle(markdown: string): string {
     .map((l) => l.replace(/^(#+|[-*+]|\d+\.|>|- \[[ x]\])\s*/, "").trim())
     .find((l) => l.length > 0);
   if (!first) return "";
-  const plain = first.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+  const whole = first.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+  // Notes typed as one paragraph: the first sentence names it, not all of it.
+  const sentence = whole.match(/^(.{12,}?[\p{L}\p{N})]{3,})[.!?]\s+(?=\p{L})/u)?.[1];
+  const plain = sentence ?? whole;
   return plain.length > 80 ? plain.slice(0, 77) + "…" : plain;
 }
 
@@ -93,15 +103,38 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
     void saveMeta({ practice: on });
     toast(on ? "🔁 Practice: its points will come back on Today, spaced out." : "No longer a practice note.");
   };
+  const written = seed.markers.some((m) => m === "report" || m === "wrap-up") || seed.plot === "harvests";
+  const [isPrivate, setPrivate] = useState(Boolean(seed.private));
+  const togglePrivate = (on = !isPrivate) => {
+    setPrivate(on);
+    void (async () => {
+      // Off has to be said outright: an ordinary save never makes a note public.
+      if (!on) seedRef.current = { ...(await api.setPrivate(seed.id, false)), body: seedRef.current.body };
+      await saveMeta({ private: on });
+    })();
+    toast(on ? "🔒 Private: never used in reports, talking points or ideas." : "Reports and talking points can use this note again.");
+  };
+  // Why this looks like something to keep private, once what you wrote is saved.
+  const [sensitive, setSensitive] = useState<string | null>(null);
+  useEffect(() => {
+    if (isPrivate || saveState !== "saved") return;
+    let live = true;
+    api.looksSensitive(seed.id).then((w) => live && setSensitive(w)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [seed.id, isPrivate, saveState]);
   const [kept, setKept] = useState(Boolean(seed.kept));
   const toggleKept = () => {
     setKept(!kept);
     void saveMeta(kept ? { kept: false, pinned: false } : { kept: true });
-    toast(kept ? "Out of Cuttings." : "🪴 Added to Cuttings.");
+    toast(kept ? "No longer kept." : "🪴 Kept.");
   };
   const [liveBody, setLiveBody] = useState(seed.body);
   const seedRef = useRef(seed);
   const timer = useRef<number | undefined>(undefined);
+  /** Typed since the last save. */
+  const dirty = useRef(false);
   // Whether the title is one you typed. Others come from the Gardener.
   const titleTouched = useRef(seed.title_from === "you");
   // The editor's callbacks are created once, so they read live values from refs.
@@ -128,7 +161,7 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
     const current = seedRef.current;
     const yours = titleTouched.current;
     const byGardener = !yours && current.title_from === "gardener";
-    const nextTitle = yours ? titleRef.current : byGardener ? current.title : deriveTitle(body);
+    const nextTitle = yours ? titleRef.current : byGardener ? current.title : current.private ? privateTitle(current.created) : deriveTitle(body);
     const nextFrom = yours ? "you" : byGardener ? "gardener" : null;
     if (body === current.body && nextTitle === current.title && nextFrom === (current.title_from ?? null)) {
       setSaveState("saved");
@@ -138,6 +171,8 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
     try {
       const saved = await api.saveSeed({ ...current, title: nextTitle, title_from: nextFrom, body });
       seedRef.current = saved;
+      setPrivate(Boolean(saved.private));
+      if (docToMarkdown(editor.getJSON()) === body) dirty.current = false;
       if (!titleTouched.current) {
         titleRef.current = saved.title;
         setTitle(saved.title);
@@ -157,10 +192,19 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
     const body = docToMarkdown(editor.getJSON());
     const current = seedRef.current;
     const yours = titleTouched.current;
-    const title = yours ? titleRef.current : current.title_from === "gardener" ? current.title : deriveTitle(body);
+    // Made private, a note loses the name that gave away what's in it, unless you named it.
+    const hush = !yours && (patch.private ?? current.private ?? false);
+    const byGardener = !yours && !hush && current.title_from === "gardener";
+    const title = yours ? titleRef.current : hush ? privateTitle(current.created) : byGardener ? current.title : deriveTitle(body);
     try {
-      const saved = await api.saveSeed({ ...current, ...patch, body, title, title_from: yours ? "you" : current.title_from === "gardener" ? "gardener" : null });
+      const saved = await api.saveSeed({ ...current, ...patch, body, title, title_from: yours ? "you" : byGardener ? "gardener" : null });
       seedRef.current = saved;
+      setPrivate(Boolean(saved.private));
+      if (docToMarkdown(editor.getJSON()) === body) dirty.current = false;
+      if (!yours && saved.title !== titleRef.current) {
+        titleRef.current = saved.title;
+        setTitle(saved.title);
+      }
       setSaveState("saved");
       onSavedRef.current(saved);
     } catch {
@@ -169,6 +213,7 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
   };
 
   const scheduleSave = () => {
+    dirty.current = true;
     setSaveState("pending");
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(save, SAVE_DELAY_MS);
@@ -181,7 +226,8 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
       autofocus: seed.body ? false : "end",
       onUpdate: scheduleSave,
       editorProps: {
-        attributes: { class: "seedbed-prose", spellcheck: "true" },
+        // Underline spelling, but never change what you typed.
+        attributes: { class: "seedbed-prose", spellcheck: "true", autocorrect: "off", autocapitalize: "off" },
         handleKeyDown: (_view, event) => {
           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
             setLinkOpen(true);
@@ -217,11 +263,55 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
     [seed.id, extensions],
   );
 
+  // Something else changed this note while it's open: made it private, or
+  // turned a name into a reference. Take that in, unless you're mid-sentence.
+  useEffect(() => {
+    if (!editor) return;
+    let live = true;
+    const un = onBackendEvent("garden-changed", () => {
+      if (dirty.current) return;
+      void api
+        .loadSeed(seed.id)
+        .then((fresh) => {
+          const had = seedRef.current;
+          if (!live || dirty.current || fresh.updated < had.updated) return;
+          seedRef.current = fresh;
+          setPrivate(Boolean(fresh.private));
+          if (fresh.body !== had.body) {
+            const at = editor.state.selection.from;
+            editor.commands.setContent(markdownToHtml(fresh.body), { emitUpdate: false });
+            if (editor.isFocused) editor.commands.setTextSelection(Math.min(at, editor.state.doc.content.size));
+          }
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      live = false;
+      void un.then((f) => f());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, seed.id]);
+
+
+  // A new note is for typing in: the cursor goes there by itself. (The
+  // editor's own autofocus loses to the button you just clicked.)
+  useEffect(() => {
+    if (!editor || seed.body) return;
+    const t = window.setTimeout(() => {
+      if (!editor.isDestroyed && !document.activeElement?.closest(".template-fill, .seed-title, dialog")) editor.view.dom.focus();
+    }, 60);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, seed.id]);
+
   // Save when leaving this seed or the window.
   useEffect(() => {
     const flush = () => void save();
+    const saveNow = (e: Event) => void (e as CustomEvent<Promise<unknown>[]>).detail.push(save());
+    window.addEventListener("bloom:save-now", saveNow);
     window.addEventListener("beforeunload", flush);
     return () => {
+      window.removeEventListener("bloom:save-now", saveNow);
       window.removeEventListener("beforeunload", flush);
       // A new seed you never wrote in isn't kept.
       const empty = editor && !docToMarkdown(editor.getJSON()).trim() && !titleRef.current.trim();
@@ -289,6 +379,7 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
       <div className="seedbed-head">
         <input
           className="seed-title"
+          {...AS_TYPED}
           value={title}
           placeholder="Untitled: the Gardener will name it"
           onChange={(e) => {
@@ -309,14 +400,15 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
             🎙 Transcribe
           </button>
         )}
-        <button className={`ghost small shed-toggle ${shed ? "on" : ""}`} onClick={() => setShed(!shed)} aria-expanded={shed} title="The tool shed: Gardener tools, priority, reminders, Cuttings, practice">
+        <button className={`ghost small shed-toggle ${shed ? "on" : ""}`} onClick={() => setShed(!shed)} aria-expanded={shed} title="The tool shed: Gardener tools, priority, reminders, keep, practice">
           🧰 {shed ? "Hide tools" : "Tools"}
           {!shed && (
             <span className="shed-badges">
               {priority === "high" && <span title="High priority">⭐</span>}
               {priority === "low" && <span title="Low priority">↓</span>}
               {remind && <span title={`Reminder: ${describeReminder(remind, remindEvery)}`}>🔔</span>}
-              {kept && <span title="In Cuttings">🪴</span>}
+              {kept && <span title="In Kept">🪴</span>}
+              {isPrivate && <span title="Private: never in reports">🔒</span>}
               {practice && <span title="Practicing">🔁</span>}
             </span>
           )}
@@ -365,11 +457,20 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
           />
           <button
             className={`ghost small practice-toggle ${kept ? "on" : ""}`}
-            title="Add it to Cuttings: things to hold on to, like sayings, products, links"
+            title="Keep it: things to hold on to, like sayings, products, links"
             onClick={toggleKept}
           >
-            🪴 {kept ? "In Cuttings" : "Cutting"}
+            🪴 {kept ? "In Kept" : "Cutting"}
           </button>
+          {noteContext?.kind !== "one-on-one" && (
+            <button
+              className={`ghost small practice-toggle ${isPrivate ? "on" : ""}`}
+              title="Keep this note out of reports, talking points and ideas, and never send it to an online AI. 1:1s are always kept out of reports."
+              onClick={() => togglePrivate()}
+            >
+              🔒 {isPrivate ? "Private" : "Make private"}
+            </button>
+          )}
           <button
             className={`ghost small practice-toggle ${practice ? "on" : ""}`}
             title="Keep coming back to this note's points: they show up on Today, spaced out"
@@ -399,10 +500,31 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
           }}
         />
       )}
+      {sensitive && !isPrivate && (
+        <div className="draft-bar" role="status">
+          <span>
+            🔒 <strong>This looks like it has {sensitive} in it.</strong> <span className="muted">Keep it private?</span>
+          </span>
+          <span className="row-actions">
+            <button className="small" onClick={() => togglePrivate(true)}>
+              Make private
+            </button>
+            <button
+              className="ghost small"
+              onClick={() => {
+                setSensitive(null);
+                void api.clearSensitive(seed.id);
+              }}
+            >
+              It's fine
+            </button>
+          </span>
+        </div>
+      )}
       {draft && (
         <div className="draft-bar">
           <span>
-            📝 <strong>Draft.</strong> <span className="muted">It's kept safe, and the Gardener won't sort or tend it until you save it.</span>
+            📝 <strong>Draft.</strong> <span className="muted">It's kept safe, and the Gardener won't sort or tidy it until you save it.</span>
           </span>
           <span className="row-actions">
             <button
@@ -413,15 +535,15 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
                 seedRef.current = saved;
                 onSavedRef.current(saved);
                 setDraft(false);
-                toast("🌱 Saved. The Gardener will tend it.");
+                toast("🌱 Saved. The Gardener will tidy it.");
               }}
             >
-              Save seed
+              Save note
             </button>
             <button
               className="ghost small"
               onClick={async () => {
-                if (!window.confirm("Discard this draft? It goes to compost, where you can still restore it.")) return;
+                if (!window.confirm("Discard this draft? It goes to the archive, where you can still restore it.")) return;
                 await api.compostSeed(seed.id);
                 toast("Draft discarded.");
                 navigate({ kind: "today" });
@@ -438,7 +560,7 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
           template={filling}
           onCancel={() => setFilling(null)}
           onInsert={(md) => {
-            const html = markdownToHtml(md);
+            const html = markdownToHtml(spaced(datedTodos(md)));
             const wasEmpty = !docToMarkdown(editor.getJSON()).trim();
             if (wasEmpty) editor.chain().focus().setContent(html, { emitUpdate: true }).focus("end").run();
             else editor.chain().focus("end").insertContent(html).run();
@@ -446,13 +568,19 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
             // Named after its meeting, or the template and today, not the template's first heading.
             if (wasEmpty && !titleTouched.current && !seedRef.current.title.trim()) {
               const day = new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
-              const t = seed.soil.event?.title ?? `${filling.name} · ${day}`;
-              seedRef.current = { ...seedRef.current, title: t, title_from: "gardener" };
+              // "Interview debrief · Karen Liu · Dec 19": several in a day need telling apart.
+              const candidate = md.match(/\*\*Candidate:\*\*[ \t]*(\S[^\n]*)/)?.[1].trim();
+              const t = seed.soil.event?.title ?? [filling.name, candidate, day].filter(Boolean).join(" · ");
+              // A private note's name never says what it's about.
+              const stays = Boolean(seed.soil.event) || DATED_TEMPLATES.has(filling.name) || PRIVATE_TEMPLATES.has(filling.name);
+              seedRef.current = { ...seedRef.current, title: t, title_from: stays ? "you" : "gardener" };
+              titleTouched.current = stays;
               titleRef.current = t;
               setTitle(t);
             }
-            // A new note from a template is a draft until you save it.
-            if (wasEmpty && !draft) {
+            if (PRIVATE_TEMPLATES.has(filling.name) && !isPrivate) togglePrivate(true);
+            // Filled in, it's a note like any other. Left blank, it's a draft until you save it.
+            if (wasEmpty && !draft && md === fillTemplate(filling.body, {})) {
               void save().then(() => api.setDraft(seed.id, true).then((s) => ((seedRef.current = s), onSavedRef.current(s))));
               setDraft(true);
             }
@@ -460,7 +588,8 @@ export function Seedbed({ seed, slackStyleBold, onSaved, onAction }: Props) {
         />
       )}
       <RecallCards seedId={seed.id} body={liveBody} onOpenSeed={(id) => navigate({ kind: "seed", id })} />
-      {editor && <NoteHelper body={liveBody} editor={editor} hasMeeting={Boolean(seed.soil.event)} practice={practice} onPractice={() => togglePractice(true)} context={noteContext} onTemplate={setFilling} />}
+      {/* What the Gardener wrote needs no coaching. */}
+      {editor && !written && !filling && <NoteHelper body={liveBody} editor={editor} hasMeeting={Boolean(seed.soil.event)} practice={practice} onPractice={() => togglePractice(true)} context={noteContext} onTemplate={setFilling} />}
       {editor && <ListenPanel seedId={seed.id} editor={editor} notify={toast} />}
       <EditorContent
         editor={editor}

@@ -3,8 +3,8 @@
 // :emoji: shortcodes and the / command menu.
 
 import { Extension, InputRule, markInputRule, markPasteRule, Node, PasteRule, mergeAttributes, type Editor, type Range } from "@tiptap/core";
-import { PluginKey } from "@tiptap/pm/state";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { PluginKey, type EditorState } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -22,7 +22,7 @@ import { api } from "../lib/api";
 import { menuRenderer, type MenuItem } from "./SuggestionMenu";
 import { JiraChipView } from "./JiraChip";
 import { EMOJI } from "./emoji";
-import { resolveDateWord, relativeDateLabel } from "./dates";
+import { DEADLINE, resolveDateWord, resolveDeadline, relativeDateLabel } from "./dates";
 import { SLASH_COMMANDS } from "./slashCommands";
 import { WikiLinks } from "./wikilinks";
 
@@ -79,16 +79,22 @@ const StrikeExtension = Strike.extend({
 // ------------------------------------------------------------ chips
 
 /** Replaces the word just typed (match[1]) with an inline node and a space. */
-function chipInputRule(find: RegExp, create: (match: RegExpMatchArray) => ProseMirrorNode | null) {
+function chipInputRule(find: RegExp, create: (match: RegExpMatchArray) => ProseMirrorNode | null, when: (state: EditorState) => boolean = () => true) {
   return new InputRule({
     find,
     handler: ({ state, range, match }) => {
-      const node = create(match);
+      const node = when(state) ? create(match) : null;
       if (!node) return null;
       const start = range.from + match[0].indexOf(match[1]);
       state.tr.replaceWith(start, range.to, [node, state.schema.text(" ")]);
     },
   });
+}
+
+/** Whether the caret is in a to-do. */
+function inTask($pos: ResolvedPos): boolean {
+  for (let d = $pos.depth; d > 0; d--) if ($pos.node(d).type.name === "taskItem") return true;
+  return false;
 }
 
 export const JiraNode = Node.create<{ reactView: boolean }>({
@@ -170,9 +176,29 @@ export const DateNode = Node.create({
           return date ? type.create({ date }) : null;
         },
       ),
+      // A to-do's deadline in plain words: "by Wednesday", "due Dec 28".
+      chipInputRule(
+        DEADLINE,
+        (m) => {
+          const date = resolveDeadline(m[1], new Date());
+          return date ? type.create({ date }) : null;
+        },
+        (state) => inTask(state.selection.$from),
+      ),
     ];
   },
 });
+
+/** The name to offer adding for what's typed after "@": one word, or a first
+ * and last name ("@Priya Nair"). Null for prose ("@Priya said that"). */
+export function newPerson(typed: string, known: string[]): string | null {
+  const words = typed.trim().split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 3 || typed.trim().length < 2) return null;
+  if (!words.every((w) => /^\p{L}[\p{L}'’.-]*$/u.test(w))) return null;
+  if (words.length > 1 && !words.every((w) => /^\p{Lu}/u.test(w))) return null;
+  const name = words.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+  return known.some((k) => k.toLowerCase() === name.toLowerCase()) ? null : name;
+}
 
 const PersonMention = Mention.extend({ name: "person" }).configure({
   HTMLAttributes: { class: "chip chip-person" },
@@ -189,16 +215,20 @@ const PersonMention = Mention.extend({ name: "person" }).configure({
     char: "@",
     pluginKey: new PluginKey("person-suggest"),
     items: async ({ query }) => {
-      const people = await api.people(query).catch(() => []);
-      return people.slice(0, 8).map<MenuItem>((p) => ({
+      const people = await api.people(query.trim()).catch(() => []);
+      const items = people.slice(0, 7).map<MenuItem>((p) => ({
         id: p.email || p.name,
         label: p.name,
         hint: p.email ?? p.source ?? undefined,
         icon: "👤",
       }));
+      const name = newPerson(query, people.map((p) => p.name));
+      if (name) items.push({ id: name, label: name, hint: "Add this person", icon: "➕" });
+      return items;
     },
+    allowSpaces: true,
     command: ({ editor, range, props }) => insertChip(editor, range, "person", props as MenuItem),
-    render: menuRenderer("No people found. Connect your calendar or Jira in the Almanac."),
+    render: menuRenderer("Type a name to add someone", true),
   },
 });
 
@@ -254,7 +284,7 @@ const BedMention = Mention.extend({ name: "bed" }).configure({
         .slice(0, 6)
         .map<MenuItem>((t) => ({ id: `theme:${t.slug}`, label: t.slug, hint: `theme · ${t.count} ${t.count === 1 ? "note" : "notes"}`, icon: "🏷️" }));
       if (q && !themes.some((t) => t.slug === q)) {
-        items.push({ id: `theme:${q}`, label: q, hint: "New theme", icon: "➕" });
+        items.push({ id: `theme:${q}`, label: q, hint: "New tag", icon: "➕" });
       }
       items.push(
         ...beds
@@ -269,7 +299,7 @@ const BedMention = Mention.extend({ name: "bed" }).configure({
       const [kind, ...rest] = item.id.split(":");
       insertChip(editor, range, kind === "bed" ? "bed" : "theme", { ...item, id: rest.join(":") });
     },
-    render: menuRenderer("Type a theme, like #hiring"),
+    render: menuRenderer("Type a tag, like #hiring"),
   },
 });
 
@@ -363,7 +393,7 @@ export function seedbedExtensions(opts: SeedbedOptions & { headless?: boolean })
     Placeholder.configure({
       placeholder:
         opts.placeholder ??
-        "Just start typing…  @ for people, # for beds, [[ to link a note, / for commands, [] for a sprout",
+        "Just start typing…  @ for people, # for topics, [[ to link a note, / for commands, [] for a to-do",
     }),
     PersonMention,
     BedMention,

@@ -229,6 +229,7 @@ let almanac: Almanac = {
   tend_every_minutes: 10,
   auto_tend: true,
   github_remote: "",
+  encrypt_private: true,
   sync_every_minutes: 30,
   auto_sync: true,
   google_client_id: "",
@@ -334,7 +335,7 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
             id: `c${Date.now()}`,
             title: String(args.question).replace(/\?$/, "").slice(0, 70),
             about,
-            about_label: about.kind === "note" ? (load().find((x) => x.id === about.id)?.title ?? "a note") : about.kind === "all" ? "the whole farm" : String(about.id),
+            about_label: about.kind === "note" ? (load().find((x) => x.id === about.id)?.title ?? "a note") : about.kind === "all" ? "all my notes" : String(about.id),
             created: now,
             updated: now,
             pinned: false,
@@ -478,6 +479,48 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       ];
       return { cards, labels: [...labels.entries()], review };
     }
+    case "scan_people":
+      return {
+        added: [
+          { id: "priya-shah", name: "Priya Shah", notes: 7 },
+          { id: "tom-becker", name: "Tom Becker", notes: 4 },
+          { id: "holland-park", name: "Holland Park", notes: 1 },
+        ],
+        known: 1,
+        notes: 9,
+        references: 14,
+        unsure: [
+          { name: "Sam", line: "", shared: true },
+          { name: "Marlow", line: "Waiting on Marlow for the quote", shared: false },
+        ],
+      };
+    case "topic_areas":
+      return [["topics", "Topics"]];
+    case "clear_sensitive":
+      return null;
+    case "undo_people_scan":
+      return 14;
+    case "not_a_person":
+      return null;
+    case "set_private": {
+      const s = find(args.id);
+      s.private = args.on;
+      store(seeds);
+      return s;
+    }
+    case "looks_sensitive": {
+      const s = find(args.id);
+      return !s.private && /salary|password:/i.test(s.body) ? "someone's pay" : null;
+    }
+    case "share_plan": {
+      const live = seeds.filter((s) => !s.composted);
+      const pair = (s: Seed) => [s.id, s.title];
+      return { open: live.filter((s) => !s.private).map(pair), private: live.slice(0, 2).map(pair), sensitive: live.slice(2, 3).map((s) => ({ id: s.id, title: s.title, why: "someone's pay" })) };
+    }
+    case "share_notes":
+      return { path: "/Users/you/Desktop/Bloom notes 2026-12-20", open: 12, locked: args.includePrivate ? 2 : 0, key: args.includePrivate ? "BLOOM-PREVIEW-ONLY" : null };
+    case "open_shared":
+      return { added: 12, already: 0, locked: args.key ? 0 : 2 };
     case "import_obsidian":
       throw new Error("Importing an Obsidian vault works in the desktop app.");
     case "link_preview": {
@@ -1053,6 +1096,28 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
     }
     case "list_beds":
       return BEDS;
+    case "forage_meaning":
+      return [];
+    case "attention":
+      return {
+        topics: [],
+        notes: {},
+        warm: [],
+        versions: new URLSearchParams(location.search).has("versions") ? [{ id: "a", title: "Launch plan", theirs: "Cutover is Tuesday.\n\n- [ ] Tell Priya", copy: "b", yours: "Cutover is Thursday.\n\n- [ ] Tell Priya" }] : [],
+        todos: [
+          { text: "Send Priya the cutover dates", theirs: false, people: ["Priya Shah"], group: "focus" },
+          { text: "Priya to confirm the customer list", theirs: true, people: ["Priya Shah"], group: "open" },
+          { text: "Chase the cabling quote", theirs: false, people: [], group: "quiet" },
+        ].map((t, line) => ({ ...t, seed_id: load()[0]?.id ?? "a", seed_title: "Cutover sync", line, done: false, due: null, bed: null, topic: null })),
+      };
+    case "whats_next":
+      return { finish: [], pick_up: [], start: [], back: [], in_focus: 0 };
+    case "where_left":
+    case "revive":
+      return { title: "", days_quiet: 0, last: null, todos: [], most_used: [], since: [] };
+    case "set_focus":
+    case "visit_topic":
+      return null;
     case "forage": {
       const q = String(args.query).toLowerCase();
       return seeds
@@ -1119,6 +1184,7 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       const dismissed: string[] = JSON.parse(localStorage.getItem("bloom-mock-dismissed") ?? "[]");
       const live = seeds.filter((s) => !s.composted);
       const weeds = [
+        ...live.filter((s) => !s.private).slice(0, 1).map((s) => ({ key: `private:${s.id}`, kind: "sensitive", seed_id: s.id, title: s.title, other_id: null, other_title: null, why: "Looks like it has someone's pay in it.", updated: s.updated })),
         ...live.filter((s) => !s.body.trim() && !s.kept).map((s) => ({ key: `empty:${s.id}`, kind: "empty", seed_id: s.id, title: s.title || "An untitled note", other_id: null, other_title: null, why: "Nothing written in it.", updated: s.updated })),
         ...live.filter((s) => !s.mulched && !s.kept && !s.pinned && Date.now() - Date.parse(s.updated) > 60 * 864e5).slice(0, 6).map((s) => ({ key: `quiet:${s.id}`, kind: "quiet", seed_id: s.id, title: s.title, other_id: null, other_title: null, why: `Untouched for ${Math.round((Date.now() - Date.parse(s.updated)) / 864e5)} days, with no open to-dos. Resting takes it off the farm; writing in it wakes it.`, updated: s.updated })),
         ...(live.length > 3 ? [{ key: `dup:${live[1].id}:${live[2].id}`, kind: "duplicate", seed_id: live[1].id, title: live[1].title, other_id: live[2].id, other_title: live[2].title, why: `Reads 96% like “${live[2].title}”. Merging keeps everything from both, in the newer one.`, updated: live[1].updated }] : []),
@@ -1174,6 +1240,23 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       return { title: "Design doc", url: args.url };
     case "root_status":
       return { google: false, jira: false, confluence: false, github_token: false };
+    case "backup_privacy":
+      return { key: true, locked: 0, exposed: 0, readable: 14, waiting: [["a", "March cycle", "someone's pay"], ["b", "Kafka sync", null]] };
+    case "new_backup_key":
+      return "BLOOM-PREVIEW-ONLY";
+    case "evidence":
+      return [
+        { claim: "You owe Elena the lag numbers", quote: "I owe Elena the consumer lag numbers.", id: "a", title: "Kafka sync", sure: true },
+        { claim: "The upgrade is approved", quote: "Not decided. Tom to write up both options.", id: "a", title: "Kafka sync", sure: false },
+      ];
+    case "restore_backup":
+      return [0, 0];
+    case "set_whose":
+    case "settle_versions":
+    case "choose_backup_passphrase":
+    case "keep_backup_key":
+    case "use_backup_key":
+      return null;
     case "gardener_status":
       return {
         state: "offline",

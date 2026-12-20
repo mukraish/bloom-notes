@@ -41,26 +41,26 @@ meetings on your Mac needs macOS 26. The
 [setup guide](docs/setup.md) has the details, how to build it yourself, and how
 to connect GitHub, Google Calendar, Jira and Confluence.
 
-## The vocabulary
+## What things are called
 
-| You see | It means |
-|---|---|
-| **Seed** | A single note |
-| **Seedbed** | The page you type into, and the area for seeds not sorted yet |
-| **Bed** | A collection of related seeds (a folder): "1:1 · Sarah Chen", "Q1 Planning" |
-| **Plot** | A group of beds, named by the Gardener from what you write: "Hiring", "Personal", "Platform" |
-| **Soil** | The context a seed was planted in: the meeting, attendees, Jira tickets, Confluence pages |
-| **Roots** | Connections to Google Calendar, Jira and Confluence |
-| **Gardener** | The local LLM that sorts, tags and links your seeds |
-| **Tending** | The Gardener's background pass over new and changed seeds |
-| **Vines** | Links between related seeds |
-| **Sprouts** | To-dos (`- [ ]` lines); a finished one has **bloomed** |
-| **Markers** | Tags |
-| **Forage** | Search |
-| **Harvest** | A weekly summary the Gardener writes |
-| **Compost** | Archive |
-| **Garden** | All your seeds: the folder and its GitHub backup |
-| **Almanac** | Settings |
+The app uses plain names: **notes**, **topics**, **to-dos**, **Unsorted**,
+**Search**, **People**, **Links**, **Tags**, **Friction**, **Reports**,
+**Archive** and **Settings**. Two garden words stay: the **Gardener** is the AI
+that names, files and links your notes, and the **Garden** is all your notes,
+also drawn as a farm. The code and the files on disk still use the older names:
+seed (note), bed (topic), plot (a group of topics), sprout (to-do), vine (link),
+harvest (report), compost (archive), farmer (person), thorn (friction),
+roots (connections).
+
+## What Bloom shows first
+
+- **What you come back to rises**, along with the notes linked to it.
+- **🎯 In focus** and **⏸ Not now** are yours to set on any topic or note. *Not
+  now* is for what you want to do but can't yet; it's folded away with your reason.
+- **Went quiet** is what nobody touched for three weeks. **Pick it back up**
+  shows where you were.
+- **Today** has two sides: **Heads down** when you have no time, and **What's
+  next?** when you're looking for something to take up.
 
 ## Writing: Markdown that formats as you type, like Slack
 
@@ -68,7 +68,7 @@ The editor shows rich text, and saves standard Markdown.
 
 | Type | Get |
 |---|---|
-| `*bold*` or `**bold**`, `_italic_`, `~strike~`, `` `code` `` | Formatting (Slack-style `*bold*` can be turned off in the Almanac) |
+| `*bold*` or `**bold**`, `_italic_`, `~strike~`, `` `code` `` | Formatting (Slack-style `*bold*` can be turned off in Settings) |
 | `# `, `## `, `- `, `1. `, `> `, ` ``` `, `---` | Headings, lists, quotes, code blocks, dividers |
 | `[] ` | A sprout (to-do) |
 | `@sar…` | A person chip, from your calendar and Jira |
@@ -79,7 +79,7 @@ The editor shows rich text, and saves standard Markdown.
 | `:fire:` | 🔥 |
 | `/` | Commands: `/1on1`, `/meeting`, `/sprout`, `/link-meeting`, `/tend`, `/harvest`… |
 | ⌘B ⌘I ⌘⇧X ⌘K | Bold, italic, strikethrough, link |
-| ⌘N, ⌘O, ⌘P, ⌘⇧F, ⌘⇧D, ⌘, | New seed, open a note by name, command palette, Forage (search & ask), today's daily note, Almanac |
+| ⌘N, ⌘O, ⌘P, ⌘⇧F, ⌘⇧D, ⌘, | New note, open a note by name, command palette, Search (& ask), today's daily note, Settings |
 | ⌘[ / ⌘] | Back / forward (also the ← → at the top, and your mouse's side buttons) |
 | `[[` | Link another note (Obsidian-style); backlinks show under each note |
 | ⌘⇧Space (anywhere) | Quick capture: opens a new seed from any app |
@@ -95,14 +95,14 @@ Chips are stored as ordinary Markdown links, so files read fine on GitHub:
    that person's bed under **1:1s**. A recurring meeting gets its own bed
    under **Meetings**. The **Today** page lists today's meetings with a
    "Take notes" button for each.
-2. **A couple of minutes after you stop typing**, the Gardener tends the
-   seed: it files every unsorted seed, reusing a bed that fits or naming a
-   new bed and plot after what the seed is about (there are no fixed
-   categories; rename or move them whenever you like). It adds
-   markers, suggests sprouts for to-dos you mentioned but didn't check off,
-   and grows vines to related seeds using embeddings.
-3. **Your edits always win.** The Gardener only changes its own fields
-   (bed, markers, vines, suggestions), never your words.
+2. **A couple of minutes after you stop typing**, the Gardener reads
+   it, names it, adds tags, files it into a topic you already have if one
+   fits, and suggests to-dos you mentioned but didn't check off.
+3. **New topics come from organizing.** When a few notes are waiting in
+   Unsorted, choose **🧭 Organize these**: the Gardener proposes a few topics, and
+   nothing moves until you apply it.
+4. **Your edits always win.** The Gardener only changes its own fields
+   (topic, tags, links, suggestions), never your words.
 
 ## The Garden view: a farm of ideas
 
@@ -153,7 +153,7 @@ The actions are:
 
 ## Garden personas
 
-The Almanac's **What kind of garden is this?** setting tells the Gardener how
+The **What kind of garden is this?** setting tells the Gardener how
 to organize. **Business** organizes around people, meetings, projects and
 decisions. **Life** (journal, workouts, food, events) is sketched in
 `src-tauri/src/persona.rs` and is disabled in the UI until it's built out.

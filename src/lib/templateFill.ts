@@ -60,3 +60,9 @@ export function fillTemplate(template: string, answers: Record<string, string>):
   }
   return out.join("\n");
 }
+
+/** Labels on lines of their own ("**Role:** …") stay on lines of their own:
+ * Markdown would otherwise run them together, and read a label above an empty
+ * bullet as a big heading. */
+export const spaced = (markdown: string) =>
+  markdown.replace(/^(\*\*[^*\n]+:\*\*[^\n]*)\n(?=\*\*)/gm, "$1\n\n").replace(/^([^\n]*\S[^\n]*)\n(?=[-=][ \t]*$)/gm, "$1\n\n");

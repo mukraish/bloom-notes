@@ -53,7 +53,7 @@ export function RecallCards({ seedId, body, onOpenSeed }: { seedId: string; body
   const link = async (c: RecallCard) => {
     await api.saveConnection({ a: seedId, b: c.seed_id, kind: "related", why: c.text, manual: true, hidden: false }).catch(() => {});
     dismiss(c);
-    window.dispatchEvent(new CustomEvent("bloom:toast", { detail: `🌱 Made “${c.title}” a vine of this note.` }));
+    window.dispatchEvent(new CustomEvent("bloom:toast", { detail: `🌱 Made “${c.title}” linked to this note.` }));
   };
 
   if (!cards.length) return null;

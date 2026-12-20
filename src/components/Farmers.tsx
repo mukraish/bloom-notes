@@ -6,9 +6,10 @@
 import { useEffect, useState } from "react";
 import { focusText } from "../lib/wrapup";
 import { api } from "../lib/api";
-import type { Asked, Farmer, FarmerPage, Farmers, FarmerSummary, ThemePage, ThemeSummary } from "../lib/types";
+import type { Asked, Farmer, FarmerPage, Farmers, FarmerSummary, PeopleScan, ThemePage, ThemeSummary } from "../lib/types";
 import { SeedList } from "./Views";
 import { Inline } from "./Rich";
+import { PeopleFound } from "./PeopleFound";
 import { DirectoryImport } from "./DirectoryImport";
 
 const SYSTEMS: { key: string; label: string; placeholder: string }[] = [
@@ -67,6 +68,19 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
       window.clearTimeout(t);
     };
   }, [query]);
+  const [scanning, setScanning] = useState(false);
+  const [found, setFound] = useState<{ at: number; scan: PeopleScan } | null>(null);
+  const look = async () => {
+    setScanning(true);
+    try {
+      setFound({ at: Date.now(), scan: await api.scanPeople() });
+      load();
+    } catch (e) {
+      notify(`Couldn't look for people: ${e}`);
+    } finally {
+      setScanning(false);
+    }
+  };
   const load = () => api.farmers().then(setData).catch((e) => notify(String(e)));
   useEffect(() => {
     load();
@@ -103,16 +117,21 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
     <div className="page farmers">
       <div className="page-head">
         <div>
-          <h1>🧑‍🌾 Farmers</h1>
+          <h1>🧑‍🌾 People</h1>
           <p className="muted">
             The people in your garden: only those you mention or meet with. Tie each person's names and handles together (Slack, Jira, email)
             so every @mention finds them.
           </p>
         </div>
+        <button className="ghost nowrap" disabled={scanning} onClick={() => void look()} title="Reads your notes for people, adds them here, and links their names. You can undo it.">
+          {scanning ? "Reading your notes…" : "🔎 Find people in my notes"}
+        </button>
         <button className="ghost nowrap" onClick={() => setImporting(!importing)}>
           🏢 Import who's who
         </button>
       </div>
+
+      {found && <PeopleFound key={found.at} scan={found.scan} onChanged={load} onOpen={onOpenFarmer} />}
 
       {importing && (
         <DirectoryImport
@@ -221,7 +240,7 @@ export function FarmersView({ onOpenFarmer, notify }: ListProps) {
         ))}
       <div className="farmer-grid">
         {!by && shown.map((p) => <FarmerCard key={p.farmer.id} p={p} onOpen={() => onOpenFarmer(p.farmer.id)} />)}
-        {shown.length === 0 && asked.length === 0 && <p className="muted">No one matches. Mention someone with @ in a note and they'll show up here.</p>}
+        {shown.length === 0 && asked.length === 0 && <p className="muted">{data.people.length ? "No one matches." : "Nobody here yet. Press Find people in my notes, or mention someone with @ in a note."}</p>}
       </div>
     </div>
   );
@@ -333,11 +352,18 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
     notify(`Saved ${edit.name}.`);
     load();
   };
+  /** One tick, saved at once: nobody scrolls to Save for a checkbox. */
+  const reportTo = async (on: boolean) => {
+    setEdit({ ...edit, my_manager: on });
+    await api.saveFarmer({ ...f, my_manager: on });
+    notify(on ? `You report to ${f.name}.` : `You no longer report to ${f.name}.`);
+    load();
+  };
 
   return (
     <div className="page farmer-page">
       <button className="link-button small-text" onClick={onBack}>
-        ← Farmers
+        ← People
       </button>
       <div className="farmer-head">
         <Avatar name={f.name} />
@@ -352,7 +378,7 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
           </div>
         </div>
         <div className="farmer-actions">
-          <button onClick={prepare} disabled={preparing} title="A new 1:1 note, filled in from your notes: how things are going, what they've been doing, issues, talking points and follow-ups">
+          <button onClick={prepare} disabled={preparing} title={f.my_manager ? "A new 1:1 note from your side: what you finished, what you're on, where you need help, and what they asked for" : "A new 1:1 note, filled in from your notes: how things are going, what they've been doing, issues, talking points and follow-ups"}>
             {preparing ? "🧑‍🌾 Reading your notes…" : `🗣 Prepare a 1:1 with ${f.name.split(" ")[0]}`}
           </button>
         </div>
@@ -440,6 +466,12 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
           {field("role", "Job title", "Staff engineer")}
           {field("department", "Department or team", "Platform")}
           {field("manager", "Reports to", "Maria Chen")}
+          <label className="check-row">
+            <input type="checkbox" checked={Boolean(edit.my_manager)} onChange={(e) => void reportTo(e.target.checked)} />
+            <span>
+              I report to them <small className="muted">1:1s are prepared from your side: what you finished, where you need help.</small>
+            </span>
+          </label>
           <datalist id="farmer-names">
             {names.filter((n) => n !== f.name).map((n) => (
               <option key={n} value={n} />
@@ -458,6 +490,8 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
             <span>Ask them about</span>
             <input value={askText} placeholder="Kafka, vendor contracts" onChange={(e) => setAskText(e.target.value)} />
           </label>
+          <details className="more-fields">
+            <summary>Other names, handles and notes</summary>
           {field("company", "Company", "If not yours")}
           {field("location", "Where", "Denver, or a time zone")}
           <label className="field">
@@ -480,6 +514,7 @@ export function FarmerView({ id, onOpenSeed, onOpenTheme, onBack, notify }: Page
             <span>Notes about them</span>
             <textarea rows={3} value={edit.notes ?? ""} onChange={(e) => setEdit({ ...edit, notes: e.target.value || null })} />
           </label>
+          </details>
           <div className="row-actions">
             <button onClick={save}>Save</button>
             <button
@@ -507,21 +542,21 @@ export function ThemesView({ onOpenTheme, notify }: { onOpenTheme: (slug: string
     api.themes().then(setThemes).catch((e) => notify(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  if (!themes) return <div className="page muted">Gathering themes…</div>;
+  if (!themes) return <div className="page muted">Gathering tags…</div>;
   const max = Math.max(1, ...themes.map((t) => t.count));
   return (
     <div className="page themes">
       <div className="page-head">
         <div>
-          <h1>🏷️ Themes</h1>
+          <h1>🏷️ Tags</h1>
           <p className="muted">
-            Tags that cut across beds. A note lives in one bed but can carry many themes: type <code>#hiring</code> in a note, or let the
+            Tags that cut across topics. A note lives in one topic but can carry many tags: type <code>#hiring</code> in a note, or let the
             Gardener tag it.
           </p>
         </div>
       </div>
       {themes.length === 0 ? (
-        <p className="muted">No themes yet. Type # in a note to add one.</p>
+        <p className="muted">No tags yet. Type # in a note to add one.</p>
       ) : (
         <div className="theme-cloud">
           {themes.map((t) => (
@@ -529,7 +564,7 @@ export function ThemesView({ onOpenTheme, notify }: { onOpenTheme: (slug: string
               #{t.slug}
               <span className="muted small-text">
                 {" "}
-                {t.count} · {t.beds.length} {t.beds.length === 1 ? "bed" : "beds"}
+                {t.count} · {t.beds.length} {t.beds.length === 1 ? "topic" : "topics"}
               </span>
             </button>
           ))}
@@ -555,14 +590,14 @@ export function ThemeView(props: {
   return (
     <div className="page">
       <button className="link-button small-text" onClick={props.onBack}>
-        ← Themes
+        ← Tags
       </button>
       <div className="page-head">
         <div>
           <h1>#{page.summary.slug}</h1>
           <p className="muted">
             {page.summary.count} {page.summary.count === 1 ? "note" : "notes"} across {page.summary.beds.length || "no"}{" "}
-            {page.summary.beds.length === 1 ? "bed" : "beds"}
+            {page.summary.beds.length === 1 ? "topic" : "topics"}
             {page.summary.beds.length > 0 && `: ${page.summary.beds.map((b) => b.split("/")[1].replace(/-/g, " ")).join(", ")}`}
           </p>
         </div>

@@ -12,8 +12,10 @@ use crate::text;
 use crate::threads::{self, ThreadKind};
 use crate::workflows::ToolResult;
 use chrono::{DateTime, Duration, Local};
+use regex::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 /// What kind of note this is, which decides what to suggest for it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -326,6 +328,9 @@ fn bullets(xs: &[String], empty: &str) -> String {
 pub async fn new_one_on_one(app: &App, farmer_id: &str) -> Result<Seed> {
     let page = app.farmer(farmer_id)?;
     let name = page.summary.farmer.name.clone();
+    if page.summary.farmer.my_manager {
+        return with_my_manager(app, &page).await;
+    }
     let ids: HashSet<String> = page.seeds.iter().map(|s| s.id.clone()).collect();
     let seeds = app.live_seeds();
     let theirs: Vec<&Seed> = seeds.iter().filter(|s| ids.contains(&s.id) && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT)).collect();
@@ -406,7 +411,88 @@ pub async fn new_one_on_one(app: &App, farmer_id: &str) -> Result<Seed> {
     }
     body.push_str("## Their topics\n- \n\n## My topics\n- \n\n## Notes\n");
 
-    // In the 1:1s bed, apart from your projects.
+    plant_one_on_one(app, &page, body).await
+}
+
+/// A 1:1 with the person you report to, prepared from your side: what you
+/// finished, what you're on, where you need them, and what they asked of you.
+/// Written straight from your to-dos and notes, so there's nothing to check.
+/// What a note says you got done: lines under "Yesterday" or "Done", and ones
+/// that start "Finished…" or "Merged…". Checkboxes are counted on their own.
+fn finished_in(body: &str) -> Vec<String> {
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:#+\s*|\*\*)?(yesterday|done|finished|shipped|completed|delivered|since last time)\b[^.!?]{0,20}$").expect("done heading"));
+    static VERB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:i |we )?(?:just )?(finished|shipped|merged|completed|delivered|released|launched|deployed|fixed|closed|wrapped up|landed)\b").expect("done verb"));
+    let mut under = false;
+    let mut out: Vec<String> = vec![];
+    for line in body.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('>') || t.starts_with('|') {
+            continue;
+        }
+        let item = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "));
+        let plain = text::plain_text(item.unwrap_or(t));
+        if item.is_none() && (t.starts_with('#') || t.starts_with("**") || t.ends_with(':') || HEAD.is_match(&plain)) {
+            under = HEAD.is_match(plain.trim_end_matches(':'));
+            continue;
+        }
+        if t.starts_with("- [") || plain.split_whitespace().count() < 3 {
+            continue;
+        }
+        if ((under && item.is_some()) || VERB.is_match(&plain)) && !out.contains(&plain) {
+            out.push(plain);
+        }
+    }
+    out
+}
+
+async fn with_my_manager(app: &App, page: &crate::model::FarmerPage) -> Result<Seed> {
+    let name = page.summary.farmer.name.clone();
+    let ids: HashSet<String> = page.seeds.iter().map(|s| s.id.clone()).collect();
+    let seeds = app.live_seeds();
+    let mut ones: Vec<&Seed> = seeds.iter().filter(|s| ids.contains(&s.id) && context(app, s).kind == "one-on-one").collect();
+    ones.sort_by(|a, b| b.created.cmp(&a.created));
+    let since = ones
+        .first()
+        .and_then(|s| DateTime::parse_from_rfc3339(&s.created).ok())
+        .map(|t| t.with_timezone(&Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| (Local::now() - Duration::days(14)).format("%Y-%m-%d").to_string());
+    let ctx = NoteContext { kind: "one-on-one".into(), person: Some((page.summary.farmer.id.clone(), name.clone())) };
+    let follow = follow_ups(app, &Seed::default(), &ctx, &ones)?;
+    // Your work is everything that isn't a 1:1 or private.
+    let mine: HashSet<&str> = seeds.iter().filter(|s| App::shareable(s)).map(|s| s.id.as_str()).collect();
+    let from = |p: &crate::model::Sprout| format!("{} · [[{}]]", text::plain_text(&p.text), p.seed_title);
+    let todos: Vec<crate::model::Sprout> = app.sprouts(true, Some(&since))?.into_iter().filter(|p| mine.contains(p.seed_id.as_str()) && !p.text.trim_start().starts_with('@')).collect();
+    let mut done: Vec<String> = todos.iter().filter(|p| p.done && p.done_on.as_deref().is_some_and(|d| d >= since.as_str())).take(8).map(from).collect();
+    let mut recent: Vec<&Seed> = seeds.iter().filter(|s| mine.contains(s.id.as_str()) && s.created.as_str() >= since.as_str()).collect();
+    recent.sort_by(|a, b| b.created.cmp(&a.created));
+    done.extend(recent.iter().flat_map(|s| finished_in(&s.body).into_iter().map(move |l| format!("{l} · [[{}]]", s.title))));
+    done.truncate(8);
+    let mut open: Vec<&crate::model::Sprout> = todos.iter().filter(|p| !p.done).collect();
+    open.sort_by(|a, b| a.due.as_deref().unwrap_or("9999").cmp(b.due.as_deref().unwrap_or("9999")));
+    let doing: Vec<String> = open.iter().take(6).map(|p| format!("{}{}", from(p), p.due.as_deref().map(|d| format!(" _(due {})_", day_label(d))).unwrap_or_default())).collect();
+    let stuck: Vec<String> = app
+        .thorns()?
+        .into_iter()
+        .filter(|t| mine.contains(t.seed_id.as_str()) && t.line.is_some() && t.quiet_days <= 21)
+        .take(5)
+        .map(|t| format!("{} · [[{}]]", t.text, t.seed_title))
+        .collect();
+    let mut body = String::new();
+    body.push_str(&format!("## What I finished\n{}\n", bullets(&done, "Nothing in your notes since you last met. Add what you're proud of.")));
+    body.push_str(&format!("## What I'm working on\n{}\n", bullets(&doing, "No open to-dos in your notes.")));
+    body.push_str(&format!("## Where I could use help\n{}\n", bullets(&stuck, "Nothing in your notes looks stuck.")));
+    let prepared = markdown(&[], &follow, "");
+    if !prepared.is_empty() {
+        body.push_str(&prepared);
+        body.push_str("\n\n");
+    }
+    body.push_str("## My topics\n- \n\n## Their topics\n- \n\n## Feedback and growth\n- \n\n## Notes\n");
+    plant_one_on_one(app, page, body).await
+}
+
+/// Files a prepared 1:1 in the 1:1s bed, apart from your projects.
+async fn plant_one_on_one(app: &App, page: &crate::model::FarmerPage, body: String) -> Result<Seed> {
+    let name = page.summary.farmer.name.clone();
     let bed = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
         let (p, b, meta) = App::one_on_one_bed(&garden);
@@ -434,6 +520,12 @@ pub async fn new_one_on_one(app: &App, farmer_id: &str) -> Result<Seed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_what_you_finished() {
+        let b = "**Yesterday**\n\n- Finished the retry logic, PR is up\n- Paired with Sam on the flaky test\n\n**Today**\n\n- [ ] Pick up PAY-212\n- Fix the export\n\n**In the way**\n- Waiting on Lena for keys\n\nMerged the webhook change\nWe should have shipped by now";
+        assert_eq!(finished_in(b), vec!["Finished the retry logic, PR is up", "Paired with Sam on the flaky test", "Merged the webhook change"]);
+    }
 
     #[test]
     fn finds_what_notes_say_about_someone() {

@@ -149,9 +149,9 @@ function Meadow({ months, season, picked, onPick, visited }: { months: RecapStat
             onClick={(e) => onPick(m.key, e.shiftKey || e.metaKey)}
             role="button"
             aria-pressed={on}
-            aria-label={`${m.label}: ${m.seeds} new seeds, ${m.bloomed} sprouts bloomed`}
+            aria-label={`${m.label}: ${m.seeds} new notes, ${m.bloomed} to-dos done`}
           >
-            <title>{`${m.label}: ${m.seeds} new seeds, ${m.words.toLocaleString()} words, ${m.bloomed} sprouts bloomed. Click to see this month; ⇧-click to add it.`}</title>
+            <title>{`${m.label}: ${m.seeds} new notes, ${m.words.toLocaleString()} words, ${m.bloomed} to-dos done. Click to see this month; ⇧-click to add it.`}</title>
             {/* A wide, invisible target: easier to click than a stem. */}
             <rect x={x - 40} y={top - 50} width={80} height={GROUND - top + 85} fill="transparent" />
             {on && <circle cx={x} cy={top} r={Math.max(r * 2.4, 22)} className="recap-halo" />}
@@ -428,9 +428,9 @@ export function Recap({ onBack }: { onBack: () => void }) {
 
   const cards = r
     ? [
-        { icon: "🌱", value: r.seeds, label: "seeds planted", keep: true },
+        { icon: "🌱", value: r.seeds, label: "notes written", keep: true },
         { icon: "✍️", value: r.words, label: "words written", note: r.pages >= 1 ? `≈ ${r.pages} pages` : undefined },
-        { icon: "🌸", value: r.bloomed, label: "sprouts bloomed", note: !picked.length && r.openNow ? `${r.openNow} still growing` : undefined },
+        { icon: "🌸", value: r.bloomed, label: "to-dos done", note: !picked.length && r.openNow ? `${r.openNow} still growing` : undefined },
         { icon: "⏳", value: duration(r.savedMins), label: "saved by the Gardener", note: "a rough estimate" },
         { icon: "🧑‍🌾", value: r.people, label: "people mentioned" },
         { icon: "🔥", value: r.streak, label: r.streak === 1 ? "day streak" : "days in a row", note: "longest run of new notes" },
@@ -538,9 +538,9 @@ export function Recap({ onBack }: { onBack: () => void }) {
                 )}
               </p>
             ) : (
-              <p>Plant your first seed and watch this meadow grow.</p>
+              <p>Write your first note and watch this meadow grow.</p>
             ))}
-          <p className="recap-foot">Each flower below is a month: taller for more notes, fuller for more sprouts bloomed. Click one to see just that month; ⇧-click to add more.</p>
+          <p className="recap-foot">Each flower below is a month: taller for more notes, fuller for more to-dos done. Click one to see just that month; ⇧-click to add more.</p>
         </div>
 
         {r && (
@@ -559,7 +559,7 @@ export function Recap({ onBack }: { onBack: () => void }) {
                       ≈ <strong>{duration(r.savedMins)}</strong> saved
                       <span>
                         {" "}
-                        · tending with {r.gardener}
+                        · tidying with {r.gardener}
                       </span>
                     </p>
                     <div className="recap-work">
@@ -583,7 +583,7 @@ export function Recap({ onBack }: { onBack: () => void }) {
                     </details>
                   </>
                 ) : (
-                  <p className="muted">Nothing yet in this period. Once the Gardener is set up in the Almanac, it sorts, names and links your notes as you write.</p>
+                  <p className="muted">Nothing yet in this period. Once the Gardener is set up in Settings, it sorts, names and links your notes as you write.</p>
                 )}
               </Panel>
 
@@ -593,7 +593,7 @@ export function Recap({ onBack }: { onBack: () => void }) {
                   <Fact n={r.chars} label="characters" />
                   <Fact n={duration(r.typingMins)} label="of typing, at 40 wpm" />
                   <Fact n={r.avgWords} label="words per note" />
-                  <Fact n={r.sproutsPlanted} label="sprouts planted" />
+                  <Fact n={r.sproutsPlanted} label="to-dos added" />
                   <Fact n={r.extras.dates} label="dates set" />
                   {r.extras.images > 0 && <Fact n={r.extras.images} label="pictures" />}
                   {r.extras.diagrams + r.extras.charts > 0 && <Fact n={r.extras.diagrams + r.extras.charts} label="diagrams and charts" />}
@@ -614,7 +614,7 @@ export function Recap({ onBack }: { onBack: () => void }) {
                       <span className="dot" />
                       <div>
                         <strong>{c.name}</strong> <span className="muted small-text">{c.connected ? "connected" : "not connected"}</span>
-                        <div className="small-text">{c.connected ? c.usage : `${c.hint}. Connect it in the Almanac.`}</div>
+                        <div className="small-text">{c.connected ? c.usage : `${c.hint}. Connect it in Settings.`}</div>
                       </div>
                     </li>
                   ))}
@@ -630,7 +630,7 @@ export function Recap({ onBack }: { onBack: () => void }) {
                 </ul>
               </Panel>
 
-              <Panel icon="👥" title="People and themes">
+              <Panel icon="👥" title="People and tags">
                 {r.topPeople.length > 0 && (
                   <div className="recap-tags">
                     {r.topPeople.map((p) => (
@@ -651,8 +651,8 @@ export function Recap({ onBack }: { onBack: () => void }) {
                 )}
                 <div className="recap-facts">
                   <Fact n={r.meetings} label="meetings with notes" />
-                  <Fact n={r.beds} label="beds written in" />
-                  {r.harvests > 0 && <Fact n={r.harvests} label="harvests gathered" />}
+                  <Fact n={r.beds} label="topics written in" />
+                  {r.harvests > 0 && <Fact n={r.harvests} label="reports gathered" />}
                 </div>
               </Panel>
 

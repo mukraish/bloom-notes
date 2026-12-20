@@ -76,7 +76,7 @@ pub async fn think(app: &App, kind: &str, scope: Scope, about: &str, hint: &str)
         crate::bail!("Unknown kind of idea.");
     }
     let seeds: Vec<Seed> = gather(app, &scope, 120)?.into_iter()// 1:1s are kept apart: only asking about a person reads them.
-        .filter(|s| !crate::app::is_draft(s) && (matches!(scope, Scope::Farmer(_)) || !App::is_one_on_one(s) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT)))
+        .filter(|s| if matches!(scope, Scope::Farmer(_)) { !crate::app::is_draft(s) } else { App::shareable(s) })
         .take(24).collect();
     if seeds.is_empty() {
         crate::bail!("There are no notes from the last four months there to think about.");

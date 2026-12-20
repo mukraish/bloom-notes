@@ -32,8 +32,8 @@ export function ScopePick({ tree, value, onChange }: { tree: GardenTree | null; 
         }}
       >
         <option value="all">Everything</option>
-        {beds.length > 0 && <optgroup label="Beds">{beds.map((b) => <option key={b.key} value={`bed:${b.key}`}>{b.label}</option>)}</optgroup>}
-        {themes.length > 0 && <optgroup label="Themes">{themes.slice(0, 30).map((t) => <option key={t} value={`theme:${t}`}>#{t}</option>)}</optgroup>}
+        {beds.length > 0 && <optgroup label="Topics">{beds.map((b) => <option key={b.key} value={`bed:${b.key}`}>{b.label}</option>)}</optgroup>}
+        {themes.length > 0 && <optgroup label="Tags">{themes.slice(0, 30).map((t) => <option key={t} value={`theme:${t}`}>#{t}</option>)}</optgroup>}
         {people.length > 0 && <optgroup label="People">{people.map((p) => <option key={p.id} value={`farmer:${p.id}`}>@{p.name}</option>)}</optgroup>}
       </select>
     </label>

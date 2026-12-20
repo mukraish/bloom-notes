@@ -8,6 +8,8 @@ import { RhythmSettings } from "./RhythmSettings";
 import { AutomationsPanel } from "./Automations";
 import { api } from "../lib/api";
 import { StrategiesView } from "./Strategies";
+import { ShareNotes } from "./ShareNotes";
+import { BackupPrivacy } from "./BackupPrivacy";
 import { ListenSettings } from "./Listen";
 import { ModelSettings } from "./ModelSettings";
 import { ObsidianImport } from "./ObsidianImport";
@@ -18,11 +20,23 @@ import type {
   RootStatus,
 } from "../lib/types";
 
+const PAGES = [
+  ["general", "General"],
+  ["gardener", "Gardener"],
+  ["automations", "Automations"],
+  ["connections", "Connections"],
+  ["backup", "Backup & privacy"],
+  ["organize", "Organizing"],
+  ["advanced", "Advanced"],
+] as const;
+
 interface Props {
   onClose: () => void;
   onSaved: (a: AlmanacT) => void;
   /** Which tab opens first. */
   tab?: "organize" | "settings" | "automations";
+  /** Opened to get topic suggestions, not to read about strategies. */
+  suggest?: boolean;
   tree?: GardenTree | null;
   onChanged: () => void;
   notify: (msg: string) => void;
@@ -32,11 +46,13 @@ export function Almanac({
   onClose,
   onSaved,
   tab: firstTab = "organize",
+  suggest = false,
   onChanged,
   notify,
   tree = null,
 }: Props) {
   const [tab, setTab] = useState(firstTab);
+  const [page, setPage] = useState<(typeof PAGES)[number][0]>("general");
   const [form, setForm] = useState<AlmanacT | null>(null);
   const [roots, setRoots] = useState<RootStatus | null>(null);
   const [ollama, setOllama] = useState<OllamaCheck | null>(null);
@@ -127,31 +143,35 @@ export function Almanac({
   return (
     <div className="overlay" onMouseDown={onClose}>
       <div
-        className={`dialog ${tab === "organize" || tab === "automations" ? "wide" : ""}`}
+        className="dialog wide"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="dialog-head">
-          <h2>📖 Almanac</h2>
-          <div className="segmented dialog-tabs">
-            <button
-              className={tab === "organize" ? "on" : ""}
-              onClick={() => setTab("organize")}
-            >
-              🧭 Organize
-            </button>
-            <button
-              className={tab === "settings" ? "on" : ""}
-              onClick={() => setTab("settings")}
-            >
-              ⚙️ Settings
-            </button>
-            <button className={tab === "automations" ? "on" : ""} onClick={() => setTab("automations")}>
-              ⏱ Automations
-            </button>
-          </div>
+          <h2>📖 Settings</h2>
           <button className="ghost" onClick={onClose} aria-label="Close">
             ✕
           </button>
+        </div>
+
+        <div className="settings-pages" role="tablist" aria-label="Settings">
+          {PAGES.map(([k, label]) => {
+            const on = tab === "settings" ? page === k : tab === k;
+            return (
+              <button
+                key={k}
+                role="tab"
+                aria-selected={on}
+                className={`chip-button ${on ? "on" : ""}`}
+                onClick={() => {
+                  if (k === "automations" || k === "organize") return setTab(k);
+                  setTab("settings");
+                  setPage(k);
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         {tab === "automations" ? (
@@ -169,10 +189,13 @@ export function Almanac({
               }}
               onChanged={onChanged}
               notify={notify}
+              suggest={suggest}
             />
           </div>
         ) : (
           <div className="dialog-body">
+            {page === "general" && (
+              <>
             <h3>Appearance</h3>
             <div className="segmented theme-pick" role="radiogroup" aria-label="Appearance">
               {(
@@ -198,7 +221,156 @@ export function Almanac({
             </div>
             <small className="muted">Applies right away; Save keeps it.</small>
 
-            <h3>Garden</h3>
+            <h3>Your day</h3>
+            <RhythmSettings />
+
+            <h3>Typing</h3>
+            {check(
+              "slack_style_bold",
+              "Slack-style formatting: *bold* and _italic_",
+            )}
+            {text(
+              "quick_capture_shortcut",
+              "Quick capture shortcut",
+              "CommandOrControl+Shift+Space",
+            )}
+              </>
+            )}
+            {page === "gardener" && (
+              <>
+            <h3>Gardener (the AI that looks after your notes)</h3>
+            <div className={`status-line ${ollama?.ok ? "ok" : "warn"}`}>
+              {ollama
+                ? ollama.ok
+                  ? (form.provider ?? "ollama") === "ollama"
+                    ? `● Ollama is running (${ollama.models.length} models)`
+                    : `● ${ollama.message}`
+                  : `● ${ollama.message}`
+                : "Checking the Gardener…"}
+            </div>
+            <ModelSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
+            <label className="field">
+              <span>When you Ask and your notes don't have the answer</span>
+              <select value={form.ask_general === false ? "notes" : "general"} onChange={(e) => set("ask_general", (e.target.value === "general") as never)}>
+                <option value="general">Fill in from general knowledge, marked "Not from your notes"</option>
+                <option value="notes">Say so: answer only from my notes and connections</option>
+              </select>
+              <small className="muted">General knowledge comes from the AI model, not the internet, so prices and facts can be dated or wrong.</small>
+            </label>
+            <ListenSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
+            <p className="muted small-text">
+              How often the Gardener tidies, and everything else it does on its own:{" "}
+              <button className="link-button" onClick={() => setTab("automations")}>
+                ⏱ Automations
+              </button>
+            </p>
+
+              </>
+            )}
+            {page === "connections" && (
+              <>
+            <ObsidianImport />
+            <h3>Google Calendar</h3>
+            {text(
+              "google_client_id",
+              "OAuth client ID",
+              "….apps.googleusercontent.com",
+              "Create a “Desktop app” OAuth client in Google Cloud Console. See docs/roots.md.",
+            )}
+            {secret("google_client_secret", "OAuth client secret")}
+            <div className="row">
+              <button
+                onClick={async () => {
+                  setMessage("Finish signing in in your browser…");
+                  try {
+                    await save();
+                    await api.connectGoogle();
+                    setMessage("Google Calendar connected.");
+                    refreshRoots();
+                  } catch (e) {
+                    setMessage(`Google sign-in failed: ${e}`);
+                  }
+                }}
+              >
+                {roots?.google ? "Reconnect Google" : "Connect Google Calendar"}
+              </button>
+              {roots?.google && <span className="ok">● connected</span>}
+            </div>
+
+            <h3>Jira and Confluence (Atlassian Cloud)</h3>
+            {text(
+              "jira_base_url",
+              "Jira URL",
+              "https://your-company.atlassian.net",
+            )}
+            {text("jira_email", "Atlassian account email")}
+            {secret("jira_token", "Atlassian API token", roots?.jira)}
+            {text(
+              "confluence_base_url",
+              "Confluence URL",
+              "https://your-company.atlassian.net/wiki",
+              "Uses the same email and token unless you save a separate one below.",
+            )}
+            {secret(
+              "confluence_token",
+              "Confluence API token (optional)",
+              roots?.confluence,
+            )}
+
+              </>
+            )}
+            {page === "backup" && (
+              <>
+            {text(
+              "garden_path",
+              "Garden folder",
+              "~/BloomGarden",
+              "Your notes live here as Markdown files.",
+            )}
+
+            <h3>Backup to GitHub</h3>
+            {text(
+              "github_remote",
+              "Private repo URL",
+              "https://github.com/you/bloom-garden.git",
+            )}
+            {secret(
+              "github_token",
+              "GitHub token (optional)",
+              roots?.github_token,
+            )}
+            <small className="muted">
+              Without a token Bloom uses your normal git sign-in (SSH key or
+              credential helper). A fine-grained token needs “Contents: read and
+              write” on this one repo.
+            </small>
+            <BackupPrivacy
+              on={Boolean(form.encrypt_private)}
+              onChange={(encrypt_private) =>
+                // Saved at once: a backup could run before you press Save.
+                void api
+                  .saveAlmanac({ ...form, encrypt_private })
+                  .then((saved) => {
+                    setForm(saved);
+                    onSaved(saved);
+                    setMessage(encrypt_private ? "From the next backup on, everything is locked until it's cleared." : "Locking is off: every note is backed up readable.");
+                  })
+                  .catch((e) => setMessage(`Couldn't save: ${e}`))
+              }
+            />
+            <p className="muted small-text">
+              How often it backs up:{" "}
+              <button className="link-button" onClick={() => setTab("automations")}>
+                ⏱ Automations
+              </button>
+            </p>
+
+                <ShareNotes />
+              </>
+            )}
+            {page === "advanced" && (
+              <>
+            {text("ollama_url", (form.provider ?? "ollama") === "ollama" ? "Ollama URL" : "Ollama URL (for related notes)", "http://localhost:11434")}
             <label className="field">
               <span>What kind of garden is this?</span>
               <select
@@ -215,37 +387,14 @@ export function Almanac({
                 </option>
               </select>
               <small className="muted">
-                The Gardener organizes seeds, picks plots and writes harvests to
+                The Gardener organizes notes, picks topics and writes reports to
                 suit this.
               </small>
             </label>
-            {text(
-              "garden_path",
-              "Garden folder",
-              "~/BloomGarden",
-              "Your seeds live here as Markdown files.",
-            )}
-
-            <h3>Gardener (the AI that tends your notes)</h3>
-            <div className={`status-line ${ollama?.ok ? "ok" : "warn"}`}>
-              {ollama
-                ? ollama.ok
-                  ? (form.provider ?? "ollama") === "ollama"
-                    ? `● Ollama is running (${ollama.models.length} models)`
-                    : `● ${ollama.message}`
-                  : `● ${ollama.message}`
-                : "Checking the Gardener…"}
-            </div>
-            <ModelSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
-            {text("ollama_url", (form.provider ?? "ollama") === "ollama" ? "Ollama URL" : "Ollama URL (for related notes)", "http://localhost:11434")}
-            <ListenSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
-            <p className="muted small-text">
-              How often the Gardener tends, and everything else it does on its own:{" "}
-              <button className="link-button" onClick={() => setTab("automations")}>
-                ⏱ Automations
-              </button>
-            </p>
-
+            <McpSetup />
+            {import.meta.env.DEV && (
+              <>
+            {text("google_base_url", "Google address (leave empty)", "", "Only for the demo services; empty means Google itself.")}
             <div className="demo-roots">
               <div>
                 <strong>Try the roots without accounts</strong>
@@ -284,93 +433,10 @@ export function Almanac({
               </button>
             </div>
 
-            <h3>Your day</h3>
-            <RhythmSettings />
-
-            <h3>Roots: Google Calendar</h3>
-            {text(
-              "google_client_id",
-              "OAuth client ID",
-              "….apps.googleusercontent.com",
-              "Create a “Desktop app” OAuth client in Google Cloud Console. See docs/roots.md.",
+              </>
             )}
-            {secret("google_client_secret", "OAuth client secret")}
-            {text("google_base_url", "Google address (leave empty)", "", "Only for the demo services; empty means Google itself.")}
-            <div className="row">
-              <button
-                onClick={async () => {
-                  setMessage("Finish signing in in your browser…");
-                  try {
-                    await save();
-                    await api.connectGoogle();
-                    setMessage("Google Calendar connected.");
-                    refreshRoots();
-                  } catch (e) {
-                    setMessage(`Google sign-in failed: ${e}`);
-                  }
-                }}
-              >
-                {roots?.google ? "Reconnect Google" : "Connect Google Calendar"}
-              </button>
-              {roots?.google && <span className="ok">● connected</span>}
-            </div>
-
-            <h3>Roots: Jira and Confluence (Atlassian Cloud)</h3>
-            {text(
-              "jira_base_url",
-              "Jira URL",
-              "https://your-company.atlassian.net",
+              </>
             )}
-            {text("jira_email", "Atlassian account email")}
-            {secret("jira_token", "Atlassian API token", roots?.jira)}
-            {text(
-              "confluence_base_url",
-              "Confluence URL",
-              "https://your-company.atlassian.net/wiki",
-              "Uses the same email and token unless you save a separate one below.",
-            )}
-            {secret(
-              "confluence_token",
-              "Confluence API token (optional)",
-              roots?.confluence,
-            )}
-
-            <ObsidianImport />
-
-            <h3>Garden backup (GitHub)</h3>
-            {text(
-              "github_remote",
-              "Private repo URL",
-              "https://github.com/you/bloom-garden.git",
-            )}
-            {secret(
-              "github_token",
-              "GitHub token (optional)",
-              roots?.github_token,
-            )}
-            <small className="muted">
-              Without a token Bloom uses your normal git sign-in (SSH key or
-              credential helper). A fine-grained token needs “Contents: read and
-              write” on this one repo.
-            </small>
-            <p className="muted small-text">
-              How often it backs up:{" "}
-              <button className="link-button" onClick={() => setTab("automations")}>
-                ⏱ Automations
-              </button>
-            </p>
-
-            <h3>Typing</h3>
-            {check(
-              "slack_style_bold",
-              "Slack-style formatting: *bold* and _italic_",
-            )}
-            {text(
-              "quick_capture_shortcut",
-              "Quick capture shortcut",
-              "CommandOrControl+Shift+Space",
-            )}
-            <McpSetup />
           </div>
         )}
 
@@ -403,7 +469,7 @@ function McpSetup() {
     <fieldset className="mcp-setup">
       <legend>🔌 Let AI assistants search your garden (MCP)</legend>
       <p className="muted small-text">
-        Assistants can search notes (with @person, #theme, is:open filters), read them, look up people and to-dos, and add to your
+        Assistants can search notes (with @person, #tag, is:open filters), read them, look up people and to-dos, and add to your
         Scratchpad. Nothing else is written, and it all stays on this Mac; whatever the assistant reads goes to its model.
       </p>
       <div className="mcp-snippet">

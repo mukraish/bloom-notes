@@ -29,7 +29,7 @@ function NoteChips({ notes, onOpen }: { notes: DayNote[]; onOpen: (id: string) =
       {notes.map((n) => (
         <button key={n.id} className="day-note" onClick={() => onOpen(n.id)}>
           {n.new && <span className="day-new">new</span>}
-          <strong>{n.title || "Untitled seed"}</strong>
+          <strong>{n.title || "Untitled"}</strong>
           {n.bed && <span className="muted small-text"> · {n.bed}</span>}
           {n.snippet && <Inline className="muted day-snippet" text={n.snippet} />}
         </button>
@@ -46,7 +46,7 @@ function SproutLine({ s, onToggle, onOpen, onMove, moveLabel = "→ Tomorrow" }:
       <Inline className="sprout-text" text={focusText(s.text)} />
       {s.due && !s.done && <span className={`chip chip-date ${overdue ? "late" : ""}`}>📅 {relativeDateLabel(s.due)}</span>}
       <button className="link-button muted" onClick={() => onOpen(s.seed_id)}>
-        {s.seed_title || "Untitled seed"}
+        {s.seed_title || "Untitled"}
       </button>
       {onMove && !s.done && (
         <button className="ghost small" onClick={onMove}>
@@ -152,7 +152,7 @@ export function MorningView(props: { onOpen: (id: string) => void; onNotesFor: (
           </ul>
           {b.reminders.map((r) => (
             <button key={r.id} className="day-reminder" onClick={() => props.onOpen(r.id)}>
-              🔔 {r.title || "Untitled seed"}
+              🔔 {r.title || "Untitled"}
             </button>
           ))}
         </section>
@@ -184,7 +184,7 @@ export function MorningView(props: { onOpen: (id: string) => void; onNotesFor: (
           </ul>
           {b.upcoming_reminders.map((r) => (
             <button key={r.id} className="day-reminder" onClick={() => props.onOpen(r.id)}>
-              🔔 {r.title || "Untitled seed"} <span className="muted small-text">{r.remind ? relativeDateLabel(r.remind.slice(0, 10)) : ""}</span>
+              🔔 {r.title || "Untitled"} <span className="muted small-text">{r.remind ? relativeDateLabel(r.remind.slice(0, 10)) : ""}</span>
             </button>
           ))}
         </section>
@@ -297,7 +297,7 @@ export function WrapUpView(props: { onOpen: (id: string) => void; onNotesFor: (e
                 </label>
                 <div className="wrap-main">
                   <button className="link-button" onClick={() => props.onOpen(n.id)}>
-                    {n.new && <span className="day-new">new</span>} {n.title || "Untitled seed"}
+                    {n.new && <span className="day-new">new</span>} {n.title || "Untitled"}
                   </button>
                   <input className="wrap-context" placeholder="Add context (optional): what changed, what's next…" value={context[n.id] ?? ""} onChange={(e) => setContext({ ...context, [n.id]: e.target.value })} />
                 </div>
@@ -339,7 +339,7 @@ export function WrapUpView(props: { onOpen: (id: string) => void; onNotesFor: (e
 
       {r.bloomed.length > 0 && (
         <section className="today-card">
-          <h2>🌸 Bloomed today</h2>
+          <h2>🌸 Done today</h2>
           <ul className="sprout-list">
             {r.bloomed.map((s) => (
               <SproutLine key={key(s)} s={s} onToggle={props.onToggle} onOpen={props.onOpen} />
@@ -402,7 +402,7 @@ export function WrapUpView(props: { onOpen: (id: string) => void; onNotesFor: (e
         <button onClick={save} disabled={saving}>
           {saving ? "Saving…" : saved ? "Update wrap-up 🌇" : "Save wrap-up 🌇"}
         </button>
-        <span className="muted small-text">Saved with your harvests. Tomorrow's focus comes back in the morning brief.</span>
+        <span className="muted small-text">Saved with your reports. Tomorrow's focus comes back in the morning brief.</span>
       </div>
     </div>
   );

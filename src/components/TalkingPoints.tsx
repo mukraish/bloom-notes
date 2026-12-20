@@ -3,13 +3,15 @@
 
 import { useState } from "react";
 import { api } from "../lib/api";
-import { CEREMONIES } from "../lib/agile";
+import { CEREMONIES, type Ceremony } from "../lib/agile";
+import { firstFor, roleFor } from "../lib/roles";
 import { displayHtml } from "../lib/display";
-import type { GardenTree, ToolResult } from "../lib/types";
+import type { Almanac, GardenTree, ToolResult } from "../lib/types";
+import { SmallModelNote } from "./Focus";
 import { richClick } from "./Rich";
 import { EVERYTHING, ScopePick } from "./ScopePick";
 
-export function TalkingPointsView({ tree, onOpenSeed, notify }: { tree: GardenTree | null; onOpenSeed: (id: string) => void; notify: (m: string) => void }) {
+export function TalkingPointsView({ tree, onOpenSeed, notify, role, almanac }: { almanac?: Almanac | null; role?: string; tree: GardenTree | null; onOpenSeed: (id: string) => void; notify: (m: string) => void }) {
   const [about, setAbout] = useState(EVERYTHING);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<ToolResult | null>(null);
@@ -32,24 +34,33 @@ export function TalkingPointsView({ tree, onOpenSeed, notify }: { tree: GardenTr
     onOpenSeed(seed.id);
   };
 
+  const mine = roleFor(role);
+  const [first, rest] = mine ? firstFor(CEREMONIES, (c) => c.key, mine.meetings) : [CEREMONIES, []];
+  const card = (c: Ceremony) => (
+    <button key={c.key} className="report-card" disabled={busy !== null} onClick={() => void write(c.key)}>
+      <div className="report-icon">{busy === c.key ? "⏳" : c.icon}</div>
+      <strong>{c.name}</strong>
+      <span className="muted small-text">{c.blurb}</span>
+    </button>
+  );
+
   return (
     <div className="page talking-points">
       <div className="page-head">
         <div>
           <h1>🗣 Talking points</h1>
-          <p className="muted">What to bring to a team meeting, from your notes, to-dos and thorns. Nothing from your 1:1s is ever used.</p>
+          <p className="muted">What to bring to a team meeting, from your notes, to-dos and friction. Nothing from your 1:1s or private notes is ever used.</p>
         </div>
         <ScopePick tree={tree} value={about} onChange={setAbout} />
       </div>
-      <div className="report-grid">
-        {CEREMONIES.map((c) => (
-          <button key={c.key} className="report-card" disabled={busy !== null} onClick={() => void write(c.key)}>
-            <div className="report-icon">{busy === c.key ? "⏳" : c.icon}</div>
-            <strong>{c.name}</strong>
-            <span className="muted small-text">{c.blurb}</span>
-          </button>
-        ))}
-      </div>
+      <SmallModelNote almanac={almanac} task="writing" />
+      <div className="report-grid">{first.map(card)}</div>
+      {rest.length > 0 && (
+        <details className="more-meetings">
+          <summary className="muted">More meetings ({rest.length})</summary>
+          <div className="report-grid">{rest.map(card)}</div>
+        </details>
+      )}
       {busy && <div className="scratch-thinking">🌿 The Gardener is reading your recent notes…</div>}
       {result && (
         <section className="tool-result">

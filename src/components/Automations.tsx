@@ -10,7 +10,7 @@ const GROUPS: { key: Automation["group"]; title: string; hint: string }[] = [
   { key: "garden", title: "🌱 The garden", hint: "Keeping your notes sorted, current and backed up." },
   { key: "day", title: "☀️ Your day", hint: "Timed to the rhythm the Gardener learns from you, and to your calendar." },
   { key: "nudges", title: "🔔 Nudges", hint: "A notification when something needs you." },
-  { key: "reports", title: "🧺 Reports", hint: "The Gardener writes these into Harvests." },
+  { key: "reports", title: "🧺 Reports", hint: "The Gardener writes these into Reports." },
 ];
 const DAYS = ["M", "T", "W", "T", "F", "S", "S"];
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -176,7 +176,7 @@ function NewReport({ tree, kinds, onAdd, onCancel }: { tree: GardenTree | null; 
         >
           <option value="all">Everything</option>
           {beds.length > 0 && (
-            <optgroup label="A bed">
+            <optgroup label="A topic">
               {beds.map((b) => (
                 <option key={b.key} value={`bed:${b.key}`}>
                   {b.title}
@@ -185,7 +185,7 @@ function NewReport({ tree, kinds, onAdd, onCancel }: { tree: GardenTree | null; 
             </optgroup>
           )}
           {themes.length > 0 && (
-            <optgroup label="A theme">
+            <optgroup label="A tag">
               {themes.map((t) => (
                 <option key={t} value={`theme:${t}`}>
                   #{t}
@@ -236,7 +236,7 @@ function NewReport({ tree, kinds, onAdd, onCancel }: { tree: GardenTree | null; 
         </button>
       </div>
       <p className="muted small-text">
-        A person's report gathers notes that mention them and your meetings with them: handy before a 1:1 or a review. A bed's suits a project status update.
+        A person's report gathers notes that mention them and your meetings with them: handy before a 1:1 or a review. A topic's suits a project status update.
       </p>
     </div>
   );
@@ -343,7 +343,7 @@ export function AutomationsPanel({ tree, notify, only }: { tree: GardenTree | nu
               />
             ) : (
               <button className="ghost small auto-add" onClick={() => setAdding(true)}>
-                ＋ Add a report for a bed, theme or person
+                ＋ Add a report for a topic, tag or person
               </button>
             ))}
         </section>
