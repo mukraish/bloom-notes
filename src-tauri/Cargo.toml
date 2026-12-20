@@ -28,7 +28,7 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sy
 rand = "0.9.5"
 regex = "1.13.2"
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls", "http2", "form", "query", "multipart"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_yaml = "0.9.34"
