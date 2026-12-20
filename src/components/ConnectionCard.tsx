@@ -66,11 +66,11 @@ export function ConnectionCard({ a, b, onClose, onOpen, onSaved, notify }: Props
 
       <div className="connection-ends">
         <button className="root-chip" onClick={() => onOpen(from.id)}>
-          {from.title || "Untitled seed"}
+          {from.title || "Untitled"}
         </button>
         <span className="connection-kind">{kind || "related to"} →</span>
         <button className="root-chip" onClick={() => onOpen(to.id)}>
-          {to.title || "Untitled seed"}
+          {to.title || "Untitled"}
         </button>
         <button className="link-button small-text" onClick={() => setFlip(!flip)} title="Swap direction">
           ⇄

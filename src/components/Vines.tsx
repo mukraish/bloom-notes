@@ -42,7 +42,7 @@ export function VinesView({ onOpenSeed, onChanged, notify }: { onOpenSeed: (id: 
     );
   }, [data, tab, query, kind]);
 
-  if (!data) return <div className="page muted">Following the vines…</div>;
+  if (!data) return <div className="page muted">Loading links…</div>;
 
   const valueOf = (r: VineRow): Fields => edits[keyOf(r)] ?? { kind: r.kind, why: r.why, effects: r.effects };
   const edit = (r: VineRow, patch: Partial<Fields>) => setEdits((e) => ({ ...e, [keyOf(r)]: { ...(e[keyOf(r)] ?? { kind: r.kind, why: r.why, effects: r.effects }), ...patch } }));
@@ -111,7 +111,7 @@ export function VinesView({ onOpenSeed, onChanged, notify }: { onOpenSeed: (id: 
     <div className="page vines-page">
       <div className="page-head">
         <div>
-          <h1>🪢 Vines</h1>
+          <h1>🪢 Links</h1>
           <p className="muted">How your notes connect. Select several to change them together.</p>
         </div>
       </div>
@@ -123,9 +123,9 @@ export function VinesView({ onOpenSeed, onChanged, notify }: { onOpenSeed: (id: 
           Should these connect? · {data.suggested.length}
         </button>
       </div>
-      {tab === "suggested" && <p className="muted small-text">Notes that share a ticket or an uncommon theme, or read very alike, but aren't connected. Meeting series, duplicates and 1:1s are left out.</p>}
+      {tab === "suggested" && <p className="muted small-text">Notes that share a ticket or an uncommon tag, or read very alike, but aren't connected. Meeting series, duplicates and 1:1s are left out.</p>}
       <div className="vines-filter">
-        <input className="search-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find by note, bed or reason…" />
+        <input className="search-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find by note, topic or reason…" />
         {tab === "vines" && (
           <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Show">
             <option value="">Every kind</option>
@@ -187,7 +187,7 @@ export function VinesView({ onOpenSeed, onChanged, notify }: { onOpenSeed: (id: 
         </div>
       )}
 
-      {rows.length === 0 && <p className="muted">{query || kind ? "None match." : tab === "vines" ? "No vines yet. Connect notes from a note's side panel, with [[ ]] in the text, or from “Should these connect?”." : "Nothing looks missing."}</p>}
+      {rows.length === 0 && <p className="muted">{query || kind ? "None match." : tab === "vines" ? "No links yet. Connect notes from a note's side panel, with [[ ]] in the text, or from “Should these connect?”." : "Nothing looks missing."}</p>}
       <ul className="vines-list">
         {rows.slice(0, shown).map((r) => {
           const k = keyOf(r);

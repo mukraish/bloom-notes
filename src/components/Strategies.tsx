@@ -14,12 +14,15 @@ interface Props {
   onAlmanac: (a: Almanac) => void;
   onChanged: () => void;
   notify: (msg: string) => void;
+  /** Opened by "Suggest topics": start right away, and show that first. */
+  suggest?: boolean;
 }
 
-export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props) {
+export function StrategiesView({ almanac, onAlmanac, onChanged, notify, suggest }: Props) {
   const [guides, setGuides] = useState<StrategyGuide[]>([]);
   const current = almanac?.strategy ?? "topics";
   const [shown, setShown] = useState<Strategy>(current);
+  const [others, setOthers] = useState(false);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   const [job, setJob] = useState<OrganizeJob | null>(null);
   const [applying, setApplying] = useState(false);
@@ -76,6 +79,10 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
     }
   };
 
+  useEffect(() => {
+    if (suggest) void api.organizeStatus().then((j) => (j.state === "running" || j.state === "ready" ? undefined : organize()));
+  }, [suggest]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const discard = async () => {
     await api.discardOrganize();
     setPlan(null);
@@ -87,7 +94,7 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
     setApplying(true);
     try {
       const n = await api.applyOrganize(plan);
-      notify(`Moved ${n} ${n === 1 ? "seed" : "seeds"}. Your garden has ${plan.beds_after} beds now. 🌿`);
+      notify(`Moved ${n} ${n === 1 ? "note" : "notes"}. Your garden has ${plan.beds_after} ${plan.beds_after === 1 ? "topic" : "topics"} now. 🌿`);
       setPlan(null);
       setJob(await api.organizeStatus());
       onChanged();
@@ -107,10 +114,13 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
       return { ...p, groups, unsorted: [...p.unsorted, seed], beds_after: groups.length };
     });
 
+  // Counted from the plan as you've edited it, not as it came.
+  const moves = plan ? plan.groups.reduce((n, g) => n + g.seeds.filter((s) => s.from !== `${g.plot}/${g.bed}`).length, 0) + plan.unsorted.filter((s) => s.from).length : 0;
+
   const rename = (gi: number, title: string) => setPlan((p) => p && { ...p, groups: p.groups.map((x, i) => (i === gi ? { ...x, title } : x)) });
 
-  return (
-    <div className="strategies">
+  const learn = (
+    <>
       <div className="page-head">
         <div>
           <h1>🧭 How you organize</h1>
@@ -127,7 +137,7 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
       </div>
 
       <div className="strategy-cards">
-        {guides.map((g) => (
+        {guides.filter((g) => others || g.key === current || g.key === shown).map((g) => (
           <button key={g.key} className={`strategy-card ${shown === g.key ? "shown" : ""} ${current === g.key ? "current" : ""}`} onClick={() => setShown(g.key)}>
             <div className="strategy-emoji">{g.emoji}</div>
             <div className="strategy-name">
@@ -137,6 +147,12 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
             <div className="strategy-tagline">{g.tagline}</div>
           </button>
         ))}
+        {!others && (
+          <button className="strategy-card" onClick={() => setOthers(true)}>
+            <div className="strategy-name">Other ways to organize</div>
+            <div className="strategy-tagline">Most people never need them.</div>
+          </button>
+        )}
       </div>
 
       {guide && (
@@ -167,21 +183,28 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
               ))}
             </div>
             <div className="muted small-text">
-              Each holds a few beds, one per subject. Review looks for {guide.review_focus}.
+              Each holds a few topics, one per subject. Review looks for {guide.review_focus}.
             </div>
           </div>
           <div className="strategy-tutorial" dangerouslySetInnerHTML={{ __html: markdownToHtml(guide.tutorial) }} />
         </section>
       )}
-
-      {using && (
-        <section className="organize">
+    </>
+  );
+  const organizing = using && (
+    <section className="organize">
           <div className="organize-head">
             <div>
-              <h2>Organize my garden</h2>
+              <h2>{suggest ? "🧭 Topics for your notes" : "Organize my garden"}</h2>
               <p className="muted">
-                The Gardener reads every seed, finds the few subjects they're about, and lays them out for {using.name}. Notes that fit
-                nothing go back to the Seedbed. Nothing moves until you apply it.
+                {suggest ? (
+                  <>The Gardener is reading your notes to find what they have in common. Rename a topic or take a note out of it; nothing moves until you apply it.</>
+                ) : (
+                  <>
+                The Gardener reads every note, finds the few subjects they're about, and lays them out for {using.name}. Notes that fit
+                nothing go back to Unsorted. Nothing moves until you apply it.
+                  </>
+                )}
               </p>
             </div>
             {planning ? (
@@ -197,10 +220,11 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
             <>
               <div className="plan-summary">
                 <strong>
-                  {plan.beds_before} beds → {plan.beds_after} beds
+                  {plan.beds_before === 0 ? `${plan.beds_after} new ${plan.beds_after === 1 ? "topic" : "topics"}` : `${plan.beds_before} topics → ${plan.beds_after} topics`}
                 </strong>
                 <span className="muted">
-                  {plan.moves} {plan.moves === 1 ? "seed moves" : "seeds move"} · {plan.unsorted.length} back to the Seedbed
+                  {moves} {moves === 1 ? "note moves" : "notes move"} · {plan.unsorted.length} {plan.unsorted.some((s) => s.from) ? "back to" : "left in"} Unsorted
+                  {(plan.one_on_ones ?? 0) > 0 && ` · ${plan.one_on_ones} ${plan.one_on_ones === 1 ? "1:1 stays" : "1:1s stay"} in the 1:1s topic`}
                 </span>
               </div>
               <div className="plan-groups">
@@ -208,14 +232,15 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
                   <div key={`${g.plot}/${g.bed}`} className="plan-group">
                     <div className="plan-group-head">
                       <span className="plan-plot">{g.plot_title}</span>
-                      <input value={g.title} onChange={(e) => rename(gi, e.target.value)} aria-label="Bed name" />
+                      <input value={g.title} onChange={(e) => rename(gi, e.target.value)} aria-label="Topic name" />
                       <span className="count">{g.seeds.length}</span>
                     </div>
+                    {g.covers && <p className="muted small-text">{g.covers}</p>}
                     <ul>
                       {g.seeds.map((s) => (
                         <li key={s.id}>
-                          <span>{s.title || "Untitled seed"}</span>
-                          <button className="link-button small-text" title="Doesn't belong: leave it in the Seedbed" onClick={() => removeFromGroup(gi, s.id)}>
+                          <span>{s.title || "Untitled"}</span>
+                          <button className="link-button small-text" title="Doesn't belong: leave it in Unsorted" onClick={() => removeFromGroup(gi, s.id)}>
                             ✕
                           </button>
                         </li>
@@ -226,13 +251,13 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
                 {plan.unsorted.length > 0 && (
                   <div className="plan-group unsorted">
                     <div className="plan-group-head">
-                      <span className="plan-plot">Seedbed</span>
+                      <span className="plan-plot">Unsorted</span>
                       <strong>Fits nothing yet</strong>
                       <span className="count">{plan.unsorted.length}</span>
                     </div>
                     <ul>
                       {plan.unsorted.map((s) => (
-                        <li key={s.id}>{s.title || "Untitled seed"}</li>
+                        <li key={s.id}>{s.title || "Untitled"}</li>
                       ))}
                     </ul>
                   </div>
@@ -240,7 +265,7 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
               </div>
               <div className="routes-foot">
                 <button onClick={apply} disabled={applying}>
-                  {applying ? "Moving…" : `Apply: move ${plan.moves} ${plan.moves === 1 ? "seed" : "seeds"}`}
+                  {applying ? "Moving…" : `Apply: move ${moves} ${moves === 1 ? "note" : "notes"}`}
                 </button>
                 <button className="ghost" onClick={discard}>
                   Discard plan
@@ -249,6 +274,24 @@ export function StrategiesView({ almanac, onAlmanac, onChanged, notify }: Props)
             </>
           )}
         </section>
+  );
+
+  // With suggestions on the way, they come first; how it all works can wait.
+  return (
+    <div className="strategies">
+      {suggest ? (
+        <>
+          {organizing}
+          <details className="strategy-more">
+            <summary>Other ways to organize</summary>
+            {learn}
+          </details>
+        </>
+      ) : (
+        <>
+          {learn}
+          {organizing}
+        </>
       )}
     </div>
   );

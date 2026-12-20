@@ -69,7 +69,7 @@ export function MeetingPicker({ seed, onPick, onClose }: { seed: Seed; onPick: (
       </div>
       {events === null && <p className="muted small-text">Reading your calendar…</p>}
       {error && <p className="error small-text">{error}</p>}
-      {events && events.length === 0 && !error && <p className="muted small-text">No meetings this week or last. Connect Google Calendar in the Almanac to pick from it.</p>}
+      {events && events.length === 0 && !error && <p className="muted small-text">No meetings this week or last. Connect Google Calendar in Settings to pick from it.</p>}
       <div className="meeting-picker-list">
         {GROUPS.map(([g, label]) => {
           const list = grouped.get(g);

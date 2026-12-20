@@ -12,6 +12,8 @@ use std::path::PathBuf;
 pub struct Almanac {
     /// What kind of garden this is; shapes how the Gardener organizes it.
     pub persona: Persona,
+    /// What you do ("engineer", "manager"…): which templates and meetings come first.
+    pub role: String,
     /// The note-taking strategy the garden is organized by.
     pub strategy: Strategy,
     /// Write a daily wrap-up at the end of each workday.
@@ -40,9 +42,13 @@ pub struct Almanac {
     pub embed_model: String,
     /// A model per kind of task; empty means the default.
     pub models: TaskModels,
+    /// Ask may add what the model knows in general, marked, where the notes say nothing.
+    pub ask_general: bool,
     pub tend_every_minutes: u64,
     pub auto_tend: bool,
     pub github_remote: String,
+    /// Private notes and 1:1s go in the backup encrypted.
+    pub encrypt_private: bool,
     pub sync_every_minutes: u64,
     pub auto_sync: bool,
     pub google_client_id: String,
@@ -180,6 +186,17 @@ impl Almanac {
         }
     }
 
+    /// Whether the Gardener's words leave this Mac. A server on this Mac
+    /// (LM Studio) doesn't count.
+    pub fn online(&self) -> bool {
+        let here = |u: &str| ["://localhost", "://127.0.0.1", "://[::1]"].iter().any(|h| u.contains(&format!("{h}:")) || u.contains(&format!("{h}/")) || u.ends_with(h));
+        match self.provider.as_str() {
+            "anthropic" | "openai" => true,
+            "compatible" => !here(&self.cloud.compatible_url),
+            _ => false,
+        }
+    }
+
     /// The online provider's models, or `None` when the Gardener runs in Ollama.
     pub fn cloud_models(&self) -> Option<&CloudModels> {
         match self.provider.as_str() {
@@ -209,6 +226,7 @@ impl Default for Almanac {
     fn default() -> Self {
         Almanac {
             persona: Persona::Business,
+            role: String::new(),
             strategy: Strategy::Topics,
             auto_daily_report: false,
             auto_weekly_report: false,
@@ -222,9 +240,11 @@ impl Default for Almanac {
             chat_model: "qwen3.5:9b".into(),
             embed_model: "nomic-embed-text".into(),
             models: TaskModels::default(),
-            tend_every_minutes: 10,
+            tend_every_minutes: 5,
             auto_tend: true,
             github_remote: String::new(),
+            encrypt_private: true,
+            ask_general: true,
             sync_every_minutes: 30,
             auto_sync: true,
             google_client_id: String::new(),
@@ -250,7 +270,19 @@ impl Almanac {
         if !path.exists() {
             return Ok(Almanac::default());
         }
-        Ok(toml::from_str(&std::fs::read_to_string(path)?)?)
+        Self::read(&std::fs::read_to_string(path)?)
+    }
+
+    fn read(text: &str) -> Result<Almanac> {
+        let mut a: Almanac = toml::from_str(text)?;
+        // With no backup yet there was nothing to choose: start locked. One that
+        // was running before there was a choice carries on as it was.
+        if a.github_remote.trim().is_empty() {
+            a.encrypt_private = true;
+        } else if !text.lines().any(|l| l.trim_start().starts_with("encrypt_private")) {
+            a.encrypt_private = false;
+        }
+        Ok(a)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -307,6 +339,14 @@ pub fn data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_backup_starts_locked_and_a_running_one_is_left_alone() {
+        let on = |t: &str| Almanac::read(t).unwrap().encrypt_private;
+        assert!(on("") && on("encrypt_private = false"));
+        assert!(!on("github_remote = \"git@x:y.git\"") && !on("github_remote = \"git@x:y.git\"\nencrypt_private = false"));
+        assert!(on("github_remote = \"git@x:y.git\"\nencrypt_private = true"));
+    }
 
     #[test]
     fn each_task_uses_its_model_or_the_default() {

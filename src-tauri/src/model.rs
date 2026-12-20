@@ -89,6 +89,16 @@ pub struct Seed {
     /// Resting: off the farm and out of the way until you edit it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mulched: bool,
+    /// "now" (in focus) or "later" (you want to, but not now); none is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// Set aside until this day (YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_since: Option<String>,
     /// "high" or "low"; none is normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
@@ -106,6 +116,9 @@ pub struct Seed {
     /// and a kept note with no bed stays out of the beds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// Only for you: never used in reports, talking points or ideas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// Its card colour on Cuttings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -141,17 +154,18 @@ pub struct SeedSummary {
     pub practice: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum BedKind {
     OneOnOne,
     Meeting,
     Project,
+    #[default]
     Topic,
 }
 
 /// `_bed.md` frontmatter: what a bed is about.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BedMeta {
     pub title: String,
     pub kind: BedKind,
@@ -162,6 +176,16 @@ pub struct BedMeta {
     /// For meeting beds: the recurring calendar series this bed follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurring_id: Option<String>,
+    /// "now" (in focus) or "later" (you want to, but not now); none is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// Set aside until this day (YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,6 +267,8 @@ pub struct SearchHit {
     pub title: String,
     pub bed: Option<String>,
     pub snippet: String,
+    /// When it was last edited.
+    pub updated: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,6 +541,11 @@ pub struct Rediscover {
 pub struct Today {
     /// Open to-dos that are overdue or due within three days.
     pub due: Vec<Sprout>,
+    /// Your other open to-dos: dated later, or not at all. The first few.
+    pub open: Vec<Sprout>,
+    pub open_count: usize,
+    /// To-dos the Gardener found in your notes, not accepted or dismissed yet.
+    pub suggested: usize,
     /// Seeds you asked to be reminded of today (or earlier).
     pub reminders: Vec<SeedSummary>,
     pub focus: Vec<FocusItem>,
@@ -537,6 +568,9 @@ pub struct OrganizePlan {
     /// How many beds there are now, and would be.
     pub beds_before: usize,
     pub beds_after: usize,
+    /// 1:1s, which keep their own bed and aren't in the plan.
+    #[serde(default)]
+    pub one_on_ones: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -545,6 +579,9 @@ pub struct PlanGroup {
     pub plot_title: String,
     pub bed: String,
     pub title: String,
+    /// What the subject covers, in a phrase.
+    #[serde(default)]
+    pub covers: Option<String>,
     pub seeds: Vec<PlanSeed>,
 }
 
@@ -580,4 +617,17 @@ pub struct Route {
     /// you split or merged pieces (otherwise `chunk`).
     #[serde(default)]
     pub parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupPrivacy {
+    pub key: bool,
+    /// Encrypted copies this Mac has no key for.
+    pub locked: usize,
+    /// Private files an earlier backup holds readable, in its history.
+    pub exposed: usize,
+    /// Notes that go up readable.
+    pub readable: usize,
+    /// Locked until you or the Gardener has looked: (id, title, why if it looks sensitive).
+    pub waiting: Vec<(String, String, Option<String>)>,
 }

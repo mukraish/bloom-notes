@@ -16,7 +16,7 @@ const CONDITION: Record<string, string> = {
   thirsty: "thirsty",
   wilting: "wilting",
   rotting: "rotting",
-  "gone-to-seed": "gone to seed",
+  "gone-to-seed": "all done",
   overgrown: "overgrown",
   dormant: "resting",
 };
@@ -175,7 +175,7 @@ export function FieldCard({ plot, page, onClose, onPlant, onOpen, onField }: { p
 
           {f.beds.length > 0 && (
             <section>
-              <h4>Beds</h4>
+              <h4>Topics</h4>
               {f.beds.map((b) => {
                 const [p, bed] = b.key.split("/");
                 return (

@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { api } from "../lib/api";
 import type { ImportReport } from "../lib/types";
+import { PeopleFound } from "./PeopleFound";
 
 export function ObsidianImport() {
   const [source, setSource] = useState("");
@@ -29,9 +30,9 @@ export function ObsidianImport() {
     <div className="obsidian-import">
       <h3>Import from Obsidian</h3>
       <small className="muted">
-        A vault folder (like <code>~/Documents/Vault</code>) or its git repository (like <code>git@github.com:you/vault.git</code>). Notes land in the
-        Seedbed with their [[links]], tags and pictures, and the Gardener sorts them into beds. Your vault isn't changed, and importing again skips
-        notes you already have.
+        A vault folder (like <code>~/Documents/Vault</code>) or its git repository (like <code>git@github.com:you/vault.git</code>). Notes land in
+        Unsorted with their [[links]], tags and pictures, and the Gardener sorts them into topics. Your vault isn't changed, and importing again skips
+        notes you already have. People named in your notes are added to People and linked; you can undo that.
       </small>
       <div className="row">
         <input
@@ -43,17 +44,18 @@ export function ObsidianImport() {
           style={{ flex: 1 }}
         />
         <button onClick={run} disabled={!source.trim() || busy}>
-          {busy ? (isRepo ? "Cloning…" : "Importing…") : isRepo ? "Clone and import" : "Import"}
+          {busy ? (isRepo ? "Cloning, then looking for people…" : "Importing, then looking for people…") : isRepo ? "Clone and import" : "Import"}
         </button>
       </div>
       {report && (
         <div className="status-line ok">
           ● Imported {report.imported} {report.imported === 1 ? "note" : "notes"}
           {report.attachments ? `, ${report.attachments} pictures` : ""}
-          {report.skipped ? ` · skipped ${report.skipped} (empty or already here)` : ""}. They're in the Seedbed; the Gardener will sort them.
+          {report.skipped ? ` · skipped ${report.skipped} (empty or already here)` : ""}. They're in Unsorted; the Gardener will sort them.
           {report.folders.length > 0 && <div className="muted">From: {report.folders.slice(0, 6).join(", ")}{report.folders.length > 6 ? "…" : ""}</div>}
         </div>
       )}
+      {report && <PeopleFound scan={report.people} />}
       {error && <div className="status-line warn">● {error}</div>}
     </div>
   );

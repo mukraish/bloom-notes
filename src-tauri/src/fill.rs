@@ -62,7 +62,7 @@ pub async fn suggest(app: &App, id: &str, template: &str, blanks: &[Blank]) -> R
         return Ok(vec![]);
     }
     if !check(app).await.ok {
-        crate::bail!("Suggestions need the Gardener: set up the Gardener in the Almanac and try again.");
+        crate::bail!("Suggestions need the Gardener: set up the Gardener in Settings and try again.");
     }
     let labels: Vec<String> = blanks.iter().map(|b| b.label.clone()).collect();
     let schema = serde_json::json!({
@@ -77,6 +77,11 @@ pub async fn suggest(app: &App, id: &str, template: &str, blanks: &[Blank]) -> R
         .map(|b| format!("- {} ({})", b.label, if b.kind == "list" { "a few short bullet lines, one per line, without the leading dash" } else { "one short line" }))
         .collect::<Vec<_>>()
         .join("\n");
+    // Nothing to go on (a first note): an empty form at once beats a wait for nothing.
+    let known = context(app, id)?;
+    if known.trim().is_empty() {
+        return Ok(vec![]);
+    }
     let prompt = format!(
         "Today is {}. I'm starting a note from this template:\n<<<\n{}\n>>>\n\nWhat I know:\n{}\n\n\
          Suggest an answer for each of these blanks, using only what's above:\n{wanted}\n\n\
@@ -84,7 +89,7 @@ pub async fn suggest(app: &App, id: &str, template: &str, blanks: &[Blank]) -> R
          Dates as YYYY-MM-DD. People by their names as written above.",
         chrono::Local::now().format("%Y-%m-%d (%A)"),
         template.chars().take(3000).collect::<String>(),
-        context(app, id)?
+        known
     );
     let a = app.almanac();
     let v = ollama(app).chat_json(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt, schema).await?;

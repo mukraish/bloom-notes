@@ -34,6 +34,85 @@ pub fn slugify(text: &str) -> String {
     trimmed.chars().take(60).collect::<String>().trim_end_matches('-').to_string()
 }
 
+/// Like [`slugify`], without its length limit: every word of a text, dash-separated.
+pub fn slugify_all(text: &str) -> String {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// A deadline written out: "by Dec 28", "due January 5th". Weekdays aren't
+/// read here, since which Wednesday depends on when it was written (the
+/// editor turns those into date chips as you type).
+pub fn plain_due(line: &str, today: chrono::NaiveDate) -> Option<String> {
+    use chrono::Datelike;
+    static DUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:by|before|due|until)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?").unwrap());
+    let c = DUE.captures(line)?;
+    let month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].iter().position(|m| c[1].eq_ignore_ascii_case(m))? as u32 + 1;
+    let day: u32 = c[2].parse().ok()?;
+    if let Some(y) = c.get(3).and_then(|y| y.as_str().parse().ok()) {
+        return Some(chrono::NaiveDate::from_ymd_opt(y, month, day)?.format("%Y-%m-%d").to_string());
+    }
+    // The nearest one: in December, "Jan 5" is next month.
+    (today.year() - 1..=today.year() + 1)
+        .filter_map(|y| chrono::NaiveDate::from_ymd_opt(y, month, day))
+        .min_by_key(|d| (*d - today).num_days().abs())
+        .map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+/// A line's sentences: notes typed as one paragraph say several things in a
+/// line, each with its own person and day. Quick notes are often all lowercase.
+pub fn sentences(line: &str) -> Vec<&str> {
+    static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\p{L}\p{N})%'’]+)[.!?]+\s+(?:[\p{L}\[@])").unwrap());
+    let mut out = vec![];
+    let mut from = 0;
+    for m in END.captures_iter(line) {
+        let (word, all) = (m.get(1).unwrap(), m.get(0).unwrap());
+        // "vs. Tom", "Dr. Lee", "1. First" don't end a sentence.
+        if word.as_str().chars().count() < 3 && !line[..word.start()].trim().contains(' ') || (word.len() == 1 && word.as_str().chars().all(char::is_alphabetic)) || matches!(word.as_str().to_lowercase().as_str(), "vs" | "dr" | "mr" | "ms" | "mrs" | "eg" | "ie" | "e" | "etc" | "no" | "approx" | "dept" | "est" | "inc" | "ltd" | "max" | "min" | "st" | "ave" | "jr" | "sr") {
+            continue;
+        }
+        let next = all.end() - line[..all.end()].chars().next_back().map_or(0, char::len_utf8);
+        out.push(line[from..next].trim_end());
+        from = next;
+    }
+    out.push(&line[from..]);
+    out.into_iter().filter(|s| !s.trim().is_empty()).collect()
+}
+
+/// "by Friday" → "by Friday (Dec 25)", counted from the day it was written:
+/// models get this wrong when they work it out themselves.
+pub fn with_dates(body: &str, written: &str) -> String {
+    use chrono::Datelike;
+    static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(every |each |last |since |on the |next )?((mon|tues|wednes|thurs|fri|satur|sun)day)\b(,? \(?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d))?").unwrap());
+    let Ok(from) = chrono::DateTime::parse_from_rfc3339(written).map(|t| t.with_timezone(&chrono::Local).date_naive()) else { return body.to_string() };
+    DAY.replace_all(body, |c: &regex::Captures| {
+        let at = ["mon", "tues", "wednes", "thurs", "fri", "satur", "sun"].iter().position(|d| *d == c[3].to_lowercase()).unwrap_or(0) as i64;
+        if c.get(1).is_some() || c.get(4).is_some() {
+            return c[0].to_string();
+        }
+        let ahead = (at - from.weekday().num_days_from_monday() as i64 - 1).rem_euclid(7) + 1;
+        format!("{} ({})", &c[0], (from + chrono::Duration::days(ahead)).format("%b %-d"))
+    })
+    .into_owned()
+}
+
+/// The day a line names, for something written on `from`: "by Wednesday",
+/// "Monday", "tomorrow", "by Dec 21". Of two days ("Dec 22 to Jan 4"), none.
+pub fn day_in(line: &str, from: chrono::NaiveDate) -> Option<String> {
+    use chrono::Datelike;
+    static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2})\b").unwrap());
+    let found: Vec<String> = DAY.find_iter(line).map(|m| m.as_str().to_lowercase()).collect();
+    let [d] = found.as_slice() else { return None };
+    let ahead = match d.as_str() {
+        "today" | "tonight" => 0,
+        "tomorrow" => 1,
+        d => match ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].iter().position(|x| *x == d) {
+            Some(i) => (i as i64 - from.weekday().num_days_from_monday() as i64 - 1).rem_euclid(7) + 1,
+            None => return plain_due(&format!("by {d}"), from),
+        },
+    };
+    Some((from + chrono::Duration::days(ahead)).format("%Y-%m-%d").to_string())
+}
+
 pub fn titleize(slug: &str) -> String {
     slug.split('-')
         .filter(|w| !w.is_empty())
@@ -64,7 +143,7 @@ pub fn sprouts(seed_id: &str, seed_title: &str, bed: Option<&str>, body: &str) -
                 line: i,
                 text: plain_inline(raw),
                 done: c.get(2)?.as_str() != " ",
-                due: DATE_CHIP.captures(raw).map(|d| d[1].to_string()),
+                due: DATE_CHIP.captures(raw).map(|d| d[1].to_string()).or_else(|| plain_due(raw, chrono::Local::now().date_naive())),
                 done_on,
             })
         })
@@ -247,6 +326,44 @@ pub fn content_hash(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekdays_get_their_dates() {
+        let on = "2026-12-19T12:00:00-08:00";
+        assert_eq!(with_dates("I owe Marta a summary by Friday. Hugo by Tuesday", on), "I owe Marta a summary by Friday (Dec 25). Hugo by Tuesday (Dec 22)");
+        assert_eq!(with_dates("Every Friday we meet; last Monday was odd; Friday, Dec 25", on), "Every Friday we meet; last Monday was odd; Friday, Dec 25");
+    }
+
+    #[test]
+    fn lowercase_notes_have_sentences_too() {
+        assert_eq!(sentences("we get the keys march 2. jo is sorting the movers. i need quotes by friday"), vec!["we get the keys march 2.", "jo is sorting the movers.", "i need quotes by friday"]);
+        assert_eq!(sentences("approx. ten desks, e.g. the oak ones"), vec!["approx. ten desks, e.g. the oak ones"]);
+    }
+
+    #[test]
+    fn splits_a_paragraph_into_sentences() {
+        assert_eq!(
+            sentences("- We kept one cluster. Who owns the registry? I'd prototype it by Jan 6. Priya will check, e.g. Finance"),
+            vec!["- We kept one cluster.", "Who owns the registry?", "I'd prototype it by Jan 6.", "Priya will check, e.g. Finance"]
+        );
+        assert_eq!(sentences("Us vs. Them, v1.2 and Dr. Lee"), vec!["Us vs. Them, v1.2 and Dr. Lee"]);
+        assert_eq!(sentences("1. First thing"), vec!["1. First thing"]);
+    }
+
+    #[test]
+    fn reads_days_in_plain_words() {
+        let sat = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let d = |l: &str| day_in(l, sat);
+        assert_eq!(d("Tom to write it up by Wednesday").as_deref(), Some("2026-12-23"));
+        assert_eq!(d("Dana will call Saturday").as_deref(), Some("2026-12-26"));
+        assert_eq!(d("I'll do it tomorrow").as_deref(), Some("2026-12-20"));
+        assert_eq!(d("send the notice by Dec 21").as_deref(), Some("2026-12-21"));
+        assert_eq!(d("pause Dec 22 to Jan 4"), None);
+        assert_eq!(d("no day here"), None);
+        assert_eq!(plain_due("Sign by January 5th", sat).as_deref(), Some("2027-01-05"));
+        assert_eq!(plain_due("Met on Dec 3", sat), None);
+        assert_eq!(sprouts("a", "t", None, "- [ ] Sign by Dec 28, 2031")[0].due.as_deref(), Some("2031-12-28"));
+    }
 
     const BODY: &str = "## Hiring\n\n- Ask [@Sarah Chen](person:sarah@example.com) about [PLAT-12](jira:PLAT-12)\n- [ ] Send the **doc** by [Dec 19, 2026](date:2026-12-19)\n  - [x] Draft it\n\nSee [📄 Offsite plan](https://acme.atlassian.net/wiki/spaces/ENG/pages/42/Offsite+Plan) and [#q1-planning](bed:q1-planning)\n";
 

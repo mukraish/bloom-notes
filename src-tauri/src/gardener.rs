@@ -27,7 +27,12 @@ const DUPLICATE_SCORE: f32 = 0.95;
 /// The Gardener's model client: Ollama, or the online provider the Almanac picks.
 pub(crate) fn ollama(app: &App) -> Ollama {
     let a = app.almanac();
-    Ollama::new(app.http.clone(), &a.ollama_url).with_cloud(crate::cloud::Cloud::for_provider(&a.provider, &a.cloud.compatible_url, None))
+    let o = Ollama::new(app.http.clone(), &a.ollama_url).with_cloud(crate::cloud::Cloud::for_provider(&a.provider, &a.cloud.compatible_url, None));
+    if a.online() {
+        o.hiding(crate::ollama::Hidden::of(&app.live_seeds()))
+    } else {
+        o
+    }
 }
 
 pub async fn check(app: &App) -> OllamaCheck {
@@ -99,7 +104,7 @@ pub async fn tend(app: &App, only: Option<&str>) -> Result<usize> {
     for (i, id) in todo.iter().enumerate() {
         app.set_status(|s| {
             s.state = GardenerState::Tending;
-            s.message = format!("Tending seed {} of {}…", i + 1, todo.len());
+            s.message = format!("Reading note {} of {}…", i + 1, todo.len());
         });
         match tend_one(app, id, llm_ready).await {
             Ok(()) => tended += 1,
@@ -110,16 +115,41 @@ pub async fn tend(app: &App, only: Option<&str>) -> Result<usize> {
     let failed = todo.len() - tended;
     app.set_status(|s| {
         (s.state, s.message) = if failed > 0 && tended == 0 {
-            (GardenerState::Error, format!("Couldn't tend {failed} seeds; see the log"))
+            (GardenerState::Error, format!("Couldn't read {failed} notes; see the log"))
         } else if llm_ready {
             (GardenerState::Idle, "The Gardener is resting".into())
         } else {
-            (GardenerState::Offline, "Sorted by meetings only; set up the Gardener in the Almanac for more".into())
+            (GardenerState::Offline, "Sorted by meetings only; set up the Gardener in Settings for more".into())
         };
         s.last_tended = Some(stamp);
     });
     app.emit("garden-changed");
     Ok(tended)
+}
+
+/// Embeds notes that are new or changed, so Ask, Forage and related notes know
+/// them before the Gardener gets round to tending. Quick (a fraction of a
+/// second each) and changes nothing in the notes. Returns how many it did.
+pub async fn embed_missing(app: &App, most: usize) -> usize {
+    let a = app.almanac();
+    let o = ollama(app);
+    let mut done = 0;
+    for s in app.live_seeds().into_iter().filter(|s| !s.body.trim().is_empty()) {
+        if done >= most {
+            break;
+        }
+        let hash = index::embed_hash(&s);
+        if app.index.lock().unwrap_or_else(|p| p.into_inner()).embedding_is_current(&s.id, &hash, &a.embed_model).unwrap_or(true) {
+            continue;
+        }
+        // Ollama isn't there, or the model isn't: try again later.
+        let Ok(v) = o.embed(&a.embed_model, &index::embed_text(&s)).await else { break };
+        if app.index.lock().unwrap_or_else(|p| p.into_inner()).put_embedding(&s.id, &hash, &a.embed_model, &v).is_err() {
+            break;
+        }
+        done += 1;
+    }
+    done
 }
 
 /// Keeps the status bar honest about whether the Gardener can work right now.
@@ -172,6 +202,10 @@ struct Findings {
 
 async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
     let seed = app.load(id)?;
+    // Nothing written (or not saved yet): marking it read would skip it for good.
+    if seed.body.trim().is_empty() {
+        return Ok(());
+    }
     let mut f = Findings::default();
 
     // A kept note with no bed stays on Cuttings, out of the beds.
@@ -180,7 +214,7 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
         f.placement = app.place_by_soil(&garden, &seed);
     }
 
-    if llm_ready {
+    if llm_ready && app.may_read(&seed) {
         let a = app.almanac();
         let o = ollama(app);
         if text::plain_text(&seed.body).split_whitespace().count() >= 8 {
@@ -189,8 +223,12 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
                     if f.placement.is_none() {
                         f.placement = placement;
                     }
-                    f.title = title;
-                    f.markers = Some(markers);
+                    // Names and tags show in the sidebar and on Today, so a
+                    // private note's never say what's in it.
+                    if !seed.private {
+                        f.title = title;
+                        f.markers = Some(markers);
+                    }
                     f.suggestions = Some(app.good_todos(&seed, &suggestions)?);
                 }
                 Err(e) => eprintln!("bloom: classify failed: {e}"),
@@ -254,7 +292,10 @@ async fn tend_one(app: &App, id: &str, llm_ready: bool) -> Result<()> {
             let mine = s.id.clone();
             s.vines.retain(|v| said.get(&mine, v).is_some_and(|c| c.manual && !c.hidden));
         }
-        s.tended = Some(now());
+        // Typed in meanwhile: the new words still need reading.
+        if s.body == seed.body {
+            s.tended = Some(now());
+        }
         Ok(())
     })?;
     app.follow_rename(id, &seed.title, &renamed.title);
@@ -308,6 +349,7 @@ async fn classify(
         .map(|(i, (_, _, m))| format!("{}. {}{}", i + 1, m.title, m.description.as_deref().map(|d| format!(" ({d})")).unwrap_or_default()))
         .collect::<Vec<_>>()
         .join("\n");
+    let tags = app.common_tags(15);
     let meeting = seed.soil.event.as_ref().map(|e| format!("Meeting: {} ({} people)\n", e.title, e.attendees.len() + 1)).unwrap_or_default();
     let body: String = seed.body.chars().take(5000).collect();
     let today = chrono::Local::now().format("%Y-%m-%d (%A)");
@@ -317,18 +359,19 @@ async fn classify(
          - title: a short title, 2 to 7 words, for what the seed is about as a whole: its main subject, decision or purpose, \
            not just its first line. Use the names of people, projects or tickets when they matter. No quotes, dates or ending punctuation.\n\
          - bed: {}\n\
-         - markers: up to 4 short lowercase topic tags (single words or kebab-case).\n\
-         - action_items: usually empty. Up to 3 things the note plainly says someone will do or must do, in the note's own words, \
-           that no checkbox (`- [ ]` or `- [x]`) covers. Never invent work from facts, definitions, metrics, finished work or ideas. \
-           Use an ISO date in `due` only if the text gives a date.",
+         - markers: up to 4 short lowercase topic tags (single words or kebab-case), spelled as in the note. {}\n\
+         - action_items: everything the note plainly says someone will do, must do or owes, in the note's own words and starting with who \
+           if it isn't the author, that no checkbox (`- [ ]` or `- [x]`) covers. At most 5. Never invent work from facts, definitions, \
+           metrics, finished work or ideas; empty if there are none. An ISO date in `due` only if the text gives a day for it.",
         seed.title,
         if seed.title_from.is_none() { " (just its first line)" } else { "" },
         if choosing { format!("Beds:\n{bed_list}\n\n") } else { String::new() },
         if choosing {
-            "the number of the bed this seed is mostly about, or 0 if none of them is really the same subject (it then waits to be sorted). A bed that merely shares a word is not a fit."
+            "the number of the bed whose subject this seed belongs to: the same project, system, team or goal, even if the bed's name isn't in it. 0 if it's about something else altogether."
         } else {
             "0."
         },
+        if seed.markers.is_empty() { String::new() } else { format!("It is tagged {} now: keep those that still fit. ", seed.markers.join(", ")) },
     );
     let schema = json!({
         "type": "object",
@@ -342,7 +385,7 @@ async fn classify(
     });
     let v = o.chat_json(model, &gardener_system(persona), &prompt, schema).await?;
     let placement = if choosing { pick_bed(&v["bed"], &beds) } else { None };
-    Ok((placement, parse_title(&v), parse_markers(&v), parse_actions(&v, &seed.body)))
+    Ok((placement, parse_title(&v), real_tags(parse_markers(&v), seed, &tags), parse_actions(&v, seed)))
 }
 
 /// A numbered choice from a list: 1-based, 0 or out of range is none.
@@ -367,7 +410,7 @@ const NOT_SUBJECTS: &[&str] = &[
 /// strategy. Nothing moves until you apply the plan.
 pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
     if !check(app).await.ok {
-        crate::bail!("Organizing needs the Gardener: set up the Gardener in the Almanac and try again.");
+        crate::bail!("Organizing needs the Gardener: set up the Gardener in Settings and try again.");
     }
     let a = app.almanac();
     let guide = a.strategy.guide();
@@ -376,8 +419,9 @@ pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
     // 1:1s keep their own bed whatever the strategy.
     let seeds: Vec<Seed> = seeds
         .into_iter()
-        .filter(|s| !s.composted && !crate::app::is_draft(s) && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT) && !App::is_one_on_one(s) && !(s.kept && s.bed.is_none()))
+        .filter(|s| !s.composted && app.may_read(s) && !crate::app::is_draft(s) && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT) && s.plot.as_deref() != Some(crate::garden::ONE_ON_ONE_PLOT) && !App::is_one_on_one(s) && !(s.kept && s.bed.is_none()))
         .collect();
+    let one_on_ones = app.live_seeds().iter().filter(|s| App::is_one_on_one(s) || s.plot.as_deref() == Some(crate::garden::ONE_ON_ONE_PLOT)).count();
     let (plants, _, mulch) = app.plants()?;
     let quiet: HashMap<String, (f32, usize)> = plants.iter().chain(mulch.iter()).map(|p| (p.id.clone(), (p.days_since_edit.min(p.days_since_visit), p.open_sprouts))).collect();
     let beds_before = {
@@ -391,17 +435,19 @@ pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
     let listing = seeds.iter().map(|s| format!("- {}", gist(s))).collect::<Vec<_>>().join("\n");
     app.organize.step(&format!("Finding the subjects your {} notes are about", seeds.len()), Some(seeds.len()));
     app.emit("organize-progress");
-    let want = (seeds.len() as f32 / 4.0).round().clamp(3.0, 7.0) as usize;
+    // A handful of notes is one or two subjects, not three.
+    let few = seeds.len() < 10;
+    let want = (seeds.len() as f32 / 4.0).round().clamp(if few { 2.0 } else { 3.0 }, 7.0) as usize;
     let per_subject_bucket = guide.buckets.len() > 1 && a.strategy != Strategy::Zettelkasten;
     let bucket_names: Vec<&str> = guide.buckets.iter().map(|b| b.title).collect();
     let bucket_help = guide.buckets.iter().map(|b| format!("- {}: {}", b.title, b.description)).collect::<Vec<_>>().join("\n");
 
     // 1. The subjects.
     let prompt = format!(
-        "A person's notes:\n{listing}\n\nWhat are the {} to {want} main SUBJECTS these notes are about? A subject is a project, a team, a person or a goal, \
+        "A person's notes:\n{listing}\n\nWhat are the {} to {want} main SUBJECTS these notes are about? Each should cover several notes; leave out anything only one note is about. A subject is a project, a team, a person or a goal, \
          named in 1 to 3 words, like 'Platform migration' or 'Hiring'. Not a kind of note: never 'Meetings', 'Ideas', 'Tasks' or 'Priorities'. \
          For each, also say in one short phrase what it covers.{}",
-        want.saturating_sub(1).max(3),
+        want.saturating_sub(1).max(if few { 1 } else { 3 }),
         if per_subject_bucket { format!("\n\nThey are organized with {}. For each subject also say which part it belongs in:\n{bucket_help}", guide.name) } else { String::new() },
     );
     let mut item = json!({ "type": "object", "properties": { "name": { "type": "string" }, "covers": { "type": "string" } }, "required": ["name", "covers"] });
@@ -474,9 +520,9 @@ pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
                 None
             }
         };
-        let name = if s.title.is_empty() { "Untitled seed" } else { s.title.as_str() };
+        let name = if s.title.is_empty() { "Untitled" } else { s.title.as_str() };
         let Some((title, mut bucket)) = chosen else {
-            app.organize.tick(format!("“{name}” → Seedbed (fits no subject)"), ps.from.is_some());
+            app.organize.tick(format!("“{name}” → Unsorted (fits no subject)"), ps.from.is_some());
             app.emit("organize-progress");
             unsorted.push(ps);
             continue;
@@ -493,6 +539,7 @@ pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
         match groups.iter_mut().find(|g| g.plot == bucket && g.bed == bed) {
             Some(g) => g.seeds.push(ps),
             None => groups.push(PlanGroup {
+                covers: subjects.iter().position(|(t, _)| *t == title).map(|i| covers[i].clone()).filter(|c| !c.is_empty()),
                 plot_title: guide.buckets.iter().find(|b| b.slug == bucket).map(|b| b.title.to_string()).unwrap_or_else(|| text::titleize(&bucket)),
                 plot: bucket,
                 bed,
@@ -501,11 +548,20 @@ pub async fn plan_organize(app: &App) -> Result<OrganizePlan> {
             }),
         }
     }
+    keep_shared(&mut groups, &mut unsorted);
     let order = |slug: &str| guide.buckets.iter().position(|b| b.slug == slug).unwrap_or(99);
     groups.sort_by(|x, y| order(&x.plot).cmp(&order(&y.plot)).then(y.seeds.len().cmp(&x.seeds.len())));
     let moves = groups.iter().flat_map(|g| g.seeds.iter().map(move |s| (g, s))).filter(|(g, s)| s.from.as_deref() != Some(&format!("{}/{}", g.plot, g.bed))).count()
         + unsorted.iter().filter(|s| s.from.is_some()).count();
-    Ok(OrganizePlan { strategy: a.strategy, beds_after: groups.len(), groups, unsorted, moves, beds_before })
+    Ok(OrganizePlan { strategy: a.strategy, beds_after: groups.len(), groups, unsorted, moves, beds_before, one_on_ones })
+}
+
+/// A bed for one note is only another name for the note: it waits in the
+/// Seedbed for company, unless it lives in that bed already.
+fn keep_shared(groups: &mut Vec<PlanGroup>, unsorted: &mut Vec<PlanSeed>) {
+    let alone = |g: &PlanGroup| g.seeds.len() == 1 && g.seeds[0].from.is_none();
+    unsorted.extend(groups.iter().filter(|g| alone(g)).flat_map(|g| g.seeds.clone()));
+    groups.retain(|g| !alone(g));
 }
 
 /// Where the Gardener says a seed belongs. Small models answer loosely
@@ -546,7 +602,7 @@ fn parse_placement(v: &Value, beds: &[(String, String, BedMeta)], needs_bed: boo
         return None;
     }
     let kind = if v["kind"] == "project" { BedKind::Project } else { BedKind::Topic };
-    Some((plot, slug, BedMeta { title, kind, description: None, person: None, recurring_id: None }))
+    Some((plot, slug, BedMeta { title, kind, description: None, person: None, recurring_id: None, ..Default::default() }))
 }
 
 /// "Projects: Data contractor" or "Hiring backend engineer" (in Hiring) -> the subject alone.
@@ -576,6 +632,10 @@ fn parse_title(v: &Value) -> Option<String> {
     if t.chars().count() < 3 || is_generic(&text::slugify(t)) {
         return None;
     }
+    // "parking at hill street" gets a capital; "iPhone rollout" keeps its own.
+    let first = t.split(' ').next().unwrap_or("");
+    let fixed = if first.chars().all(char::is_lowercase) { first[..first.chars().next().map_or(0, char::len_utf8)].to_uppercase() + &t[first.chars().next().map_or(0, char::len_utf8)..] } else { t.to_string() };
+    let t = fixed.as_str();
     Some(if t.chars().count() > 80 { t.chars().take(79).collect::<String>() + "…" } else { t.to_string() })
 }
 
@@ -595,24 +655,36 @@ fn parse_markers(v: &Value) -> Vec<String> {
     out
 }
 
-fn parse_actions(v: &Value, body: &str) -> Vec<SuggestedSprout> {
-    let existing = body.to_lowercase();
-    v["action_items"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| {
-                    let t = x["text"].as_str()?.trim().trim_start_matches("- [ ]").trim().to_string();
-                    if t.len() < 4 || existing.contains(&t.to_lowercase()) {
-                        return None;
-                    }
-                    let due = x["due"].as_str().filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()).map(str::to_string);
-                    Some(SuggestedSprout { text: t, due })
-                })
-                .take(3)
-                .collect()
-        })
-        .unwrap_or_default()
+/// A short tag is a name or an acronym ("sso"), so it must be in the note or
+/// already in use: models misspell them ("ssr").
+fn real_tags(tags: Vec<String>, seed: &Seed, known: &[String]) -> Vec<String> {
+    let said = text::slugify_all(&format!("{} {}", seed.title, text::plain_text(&seed.body)));
+    tags.into_iter().filter(|t| t.len() > 4 || known.contains(t) || said.split('-').any(|w| w == t)).collect()
+}
+
+/// The to-dos a model found. They're in the note's own words, so being in the
+/// note is expected; ones already a checkbox are dropped later, in quality.rs.
+/// Days are read from the note itself: models write "Wednesday", or guess.
+fn parse_actions(v: &Value, seed: &Seed) -> Vec<SuggestedSprout> {
+    let written = chrono::DateTime::parse_from_rfc3339(&seed.updated).map(|t| t.with_timezone(&chrono::Local).date_naive()).unwrap_or_else(|_| chrono::Local::now().date_naive());
+    let mut out: Vec<SuggestedSprout> = vec![];
+    // What you plainly said you'd do comes first, whether the model noticed or not.
+    let said = crate::quality::promises(&seed.body);
+    for raw in said.iter().map(String::as_str).chain(v["action_items"].as_array().into_iter().flatten().filter_map(|x| x["text"].as_str())) {
+        let t = crate::quality::as_todo(raw.trim().trim_start_matches("- [ ]"));
+        if t.len() < 4 || out.iter().any(|o| crate::quality::same_todo(&o.text, &t)) {
+            continue;
+        }
+        let line = crate::quality::source_line(&t, &seed.body);
+        // Quoted from another note ("Review the PR · [[Standup]]"): it's a to-do there already.
+        if line.as_deref().is_some_and(|l| l.contains("· [[")) {
+            continue;
+        }
+        let due = line.and_then(|l| text::day_in(&l, written));
+        out.push(SuggestedSprout { text: t, due });
+    }
+    out.truncate(5);
+    out
 }
 
 // ------------------------------------------------------------------ bed summaries
@@ -657,7 +729,7 @@ pub async fn refresh_labels(app: &App, max: usize) -> usize {
     if check(app).await.ok {
         let a = app.almanac();
         let o = ollama(app);
-        let seeds = app.live_seeds();
+        let seeds = app.readable_seeds();
         for s in seeds.iter().filter(|s| !s.body.trim().is_empty() && s.plot.as_deref() != Some(crate::garden::HARVEST_PLOT)) {
             if done >= max {
                 break;
@@ -787,7 +859,7 @@ fn route_by_hand(chunk: &str, candidates: Vec<RouteCandidate>) -> Route {
         new_bed: false,
         reason: match &best {
             Some(b) => format!("Very close to “{}”.", b.title),
-            None => "Nothing close yet: a new seed for the Gardener to sort.".into(),
+            None => "Nothing close yet: a new note for the Gardener to sort.".into(),
         },
         candidates,
         parts: vec![],
@@ -795,7 +867,7 @@ fn route_by_hand(chunk: &str, candidates: Vec<RouteCandidate>) -> Route {
 }
 
 async fn route_by_llm(app: &App, o: &Ollama, model: &str, chunk: &str, candidates: &[RouteCandidate], beds: &[(String, String, BedMeta)]) -> Result<Route> {
-    let seeds: Vec<Seed> = candidates.iter().filter_map(|c| app.load(&c.id).ok()).collect();
+    let seeds: Vec<Seed> = candidates.iter().filter_map(|c| app.load(&c.id).ok()).filter(|s| app.may_read(s)).collect();
     let listing = if seeds.is_empty() {
         "(none are close)".to_string()
     } else {
@@ -898,7 +970,7 @@ fn read_route(v: &Value, chunk: &str, candidates: &[RouteCandidate], seeds: &[Se
 /// (embeddings) and by words, then has the Gardener answer from those alone.
 pub async fn ask(app: &App, question: &str) -> Result<Answer> {
     if !check(app).await.ok {
-        crate::bail!("Asking needs the Gardener: set up the Gardener in the Almanac and try again.");
+        crate::bail!("Asking needs the Gardener: set up the Gardener in Settings and try again.");
     }
     let a = app.almanac();
     let o = ollama(app);
@@ -911,7 +983,7 @@ pub async fn ask(app: &App, question: &str) -> Result<Answer> {
             ids.push(h.id);
         }
     }
-    let seeds: Vec<Seed> = ids.iter().filter_map(|id| app.load(id).ok()).filter(|s| !s.composted).take(8).collect();
+    let seeds: Vec<Seed> = ids.iter().filter_map(|id| app.load(id).ok()).filter(|s| !s.composted && app.may_read(s)).take(8).collect();
     if seeds.is_empty() {
         return Ok(Answer { answer: "I couldn't find anything in your notes about that.".into(), sources: vec![] });
     }
@@ -943,13 +1015,13 @@ pub async fn harvest(app: &App, days: i64) -> Result<Seed> {
         .unwrap_or_else(|p| p.into_inner())
         .seeds()?
         .into_iter()
-        .filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && !s.body.trim().is_empty())
+        .filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT) && !s.body.trim().is_empty() && App::shareable(s))
         .filter(|s| chrono::DateTime::parse_from_rfc3339(&s.updated).map(|t| t.with_timezone(&Utc).to_rfc3339() >= cutoff).unwrap_or(false))
         .collect();
     let sprouts = app.sprouts(false, None)?;
     let start = (chrono::Local::now() - chrono::Duration::days(days - 1)).format("%b %-d");
     let end = chrono::Local::now().format("%b %-d, %Y");
-    let title = format!("Harvest · {start}–{end}");
+    let title = format!("Summary · {start}–{end}");
 
     let mut body = if check(app).await.ok && !seeds.is_empty() {
         let mut material = String::new();
@@ -977,7 +1049,7 @@ pub async fn harvest(app: &App, days: i64) -> Result<Seed> {
         String::new()
     };
     if body.is_empty() {
-        body = format!("## Seeds tended\n\n{}", seeds.iter().map(|s| format!("- {}\n", if s.title.is_empty() { "Untitled seed" } else { &s.title })).collect::<String>());
+        body = format!("## Notes\n\n{}", seeds.iter().map(|s| format!("- {}\n", if s.title.is_empty() { "Untitled" } else { &s.title })).collect::<String>());
     }
     let open: String = sprouts.iter().take(25).map(|s| format!("- [ ] {} _({})_\n", s.text, if s.seed_title.is_empty() { "untitled" } else { &s.seed_title })).collect();
     if !open.is_empty() {
@@ -1009,7 +1081,35 @@ pub async fn sync_now(app: &App) -> Result<String> {
     });
     let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
     let token = secrets::get("github_token");
-    let result = sync::sync(&root, &a.github_remote, token.as_deref()).await;
+    // Nothing to send, and no key yet: a readable copy kept now would be sent
+    // along with the first real backup.
+    if a.github_remote.trim().is_empty() && a.encrypt_private && !secrets::has("backup_key") {
+        let msg = "No GitHub backup set up".to_string();
+        app.set_status(|s| (s.sync_state, s.sync_message) = (SyncState::Disabled, msg.clone()));
+        return Ok(msg);
+    }
+    let key = secrets::get("backup_key").map(|k| crate::sealed::Key::parse(&k)).transpose();
+    let result = match key {
+        Ok(None) if a.encrypt_private => Err(crate::error::Error::msg("Nothing is sent until you've saved a recovery key. It takes a minute: Settings, Backup & privacy.")),
+        Ok(key) => {
+            if a.encrypt_private {
+                // What's new is looked at first, so most of it needn't be locked at all.
+                crate::sensitive::look(app, true).await;
+            }
+            let mut tries = 0;
+            loop {
+                let checks = crate::sensitive::Checks::of(app);
+                let open = |s: &Seed, out: bool| App::shareable(s) && checks.may_go_readable(s, out);
+                let r = sync::sync(&root, &a.github_remote, token.as_deref(), a.encrypt_private, key.as_ref(), a.encrypt_private.then_some(&open as &(dyn Fn(&Seed, bool) -> bool + Sync))).await;
+                tries += 1;
+                match &r {
+                    Err(e) if e.to_string() == sync::CHANGED && tries < 4 => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+                    _ => break r,
+                }
+            }
+        }
+        Err(e) => Err(e),
+    };
     let stamp = now();
     app.set_status(|s| match &result {
         Ok(msg) => {
@@ -1077,19 +1177,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn organizing_makes_no_beds_for_one_note() {
+        let note = |id: &str, from: Option<&str>| PlanSeed { id: id.into(), title: String::new(), from: from.map(str::to_string) };
+        let bed = |b: &str, seeds| PlanGroup { plot: "topics".into(), plot_title: "Topics".into(), bed: b.into(), title: b.into(), covers: None, seeds };
+        let mut groups = vec![bed("office-move", vec![note("a", None), note("b", None)]), bed("boiler", vec![note("c", None)]), bed("hiring", vec![note("d", Some("topics/hiring"))])];
+        let mut unsorted = vec![];
+        keep_shared(&mut groups, &mut unsorted);
+        assert_eq!(groups.iter().map(|g| g.bed.as_str()).collect::<Vec<_>>(), vec!["office-move", "hiring"]);
+        assert_eq!(unsorted[0].id, "c");
+    }
+
+    #[test]
     fn reads_the_gardeners_answer() {
         let beds = vec![(
             "projects".to_string(),
             "platform-migration".to_string(),
-            BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None },
+            BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None, ..Default::default() },
         )];
         let v = json!({"area": "projects", "bed": "platform-migration", "markers": ["Auth", "migration", "auth"], "action_items": [{"text": "Email Diego the plan", "due": "2026-12-19"}, {"text": "post role"}]});
         assert_eq!(parse_placement(&v, &beds, true, "x").unwrap().1, "platform-migration");
         assert!(parse_placement(&v, &beds, false, "x").is_none());
         assert_eq!(parse_markers(&v), vec!["auth", "migration"]);
-        let actions = parse_actions(&v, "- [ ] post role");
+        // In the note's own words, as asked: these used to be thrown away for being in the note.
+        let seed = Seed { body: "- [ ] post role\n- I'll email Diego the plan by Dec 21".into(), updated: Utc::now().to_rfc3339().replace(&Utc::now().format("%Y").to_string(), "2026"), ..Default::default() };
+        let v = json!({"action_items": [{"text": "I'll email Diego the plan by Dec 21", "due": "Dec 21"}, {"text": "post role"}]});
+        let mut actions = parse_actions(&v, &seed);
+        assert_eq!(actions[0].text, "Email Diego the plan by Dec 21");
+        assert!(actions[0].due.as_deref().is_some_and(|d| d.ends_with("-12-21")), "the day is read from the note");
+        let fresh = Seed { updated: Utc::now().to_rfc3339(), ..seed };
+        actions.retain(|a| crate::quality::worthwhile_todo(&a.text, &fresh));
+        let quoted = Seed { body: "- Review Sam's PR · [[Standup]]".into(), ..fresh.clone() };
+        assert!(parse_actions(&json!({"action_items": [{"text": "Review Sam's PR"}]}), &quoted).is_empty());
         assert_eq!(actions.len(), 1, "already-written sprouts aren't suggested again");
-        assert_eq!(actions[0].due.as_deref(), Some("2026-12-19"));
 
         let new = json!({"area": "Work", "bed": "Hiring Q1", "kind": "project", "markers": [], "action_items": []});
         let (plot, slug, meta) = parse_placement(&new, &beds, true, "x").unwrap();
@@ -1101,7 +1220,7 @@ mod tests {
         let beds = vec![(
             "work".to_string(),
             "platform-migration".to_string(),
-            BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None },
+            BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None, ..Default::default() },
         )];
         let place = |area: &str, bed: &str| parse_placement(&json!({"area": area, "bed": bed}), &beds, true, "Vendor contract renewal");
 
@@ -1127,7 +1246,7 @@ mod tests {
         let pad = "call dentist\n\nMigration:\n- token svc blocked\n- ask Jordan\n\n# Ideas\n\ndemo day fridays";
         assert_eq!(scratch_chunks(pad), vec!["call dentist", "Migration:\n- token svc blocked\n- ask Jordan", "# Ideas\ndemo day fridays"]);
 
-        let beds = vec![("work".to_string(), "platform-migration".to_string(), BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None })];
+        let beds = vec![("work".to_string(), "platform-migration".to_string(), BedMeta { title: "Platform migration".into(), kind: BedKind::Project, description: None, person: None, recurring_id: None, ..Default::default() })];
         let seed = Seed { id: "m".into(), title: "Migration plan".into(), plot: Some("work".into()), bed: Some("platform-migration".into()), ..Default::default() };
         let cands = vec![RouteCandidate { id: "m".into(), title: "Migration plan".into(), score: 0.8 }];
         let r = read_route(&json!({"choice": 1, "reason": "same work", "formatted": "- token svc **blocked**", "title": "x", "area": "", "bed": ""}), "token svc blocked", &cands, &[seed.clone()], &beds);

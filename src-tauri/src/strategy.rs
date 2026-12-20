@@ -1,4 +1,4 @@
-//! Note-taking strategies. You pick one in the Almanac; it decides how the
+//! Note-taking strategies. You pick one in Settings; it decides how the
 //! garden is laid out (its plots), how the Gardener sorts and tidies notes,
 //! and what the review looks for. Each comes with a short tutorial.
 
@@ -179,7 +179,7 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                     "Every Shipping item needs one next action that starts with a verb.",
                     "Something new only starts when something ships. Shipping holds ~3.",
                     "Nice-to-haves go on a `Later:` line. Cutting them is a win.",
-                    "Mark friction with 🌵 so it shows up in Thorns.",
+                    "Mark friction with 🌵 so it shows up in Friction.",
                 ],
                 templates: [
                     vec![

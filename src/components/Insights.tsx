@@ -34,9 +34,9 @@ export function gist(md: string) {
 function UsageLine({ u, seeds, open, overdue }: { u: Usage; seeds?: number; open?: number; overdue?: number }) {
   return (
     <div className="usage-line">
-      {seeds !== undefined && <span title="Seeds">🌱 {seeds}</span>}
+      {seeds !== undefined && <span title="Notes">🌱 {seeds}</span>}
       {open !== undefined && (
-        <span title="Open sprouts" className={overdue ? "warn" : ""}>
+        <span title="Open to-dos" className={overdue ? "warn" : ""}>
           ◻ {open} open{overdue ? ` · ⏰ ${overdue} overdue` : ""}
         </span>
       )}
@@ -257,10 +257,10 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
         onOrganize();
       } else if (s.kind === "tend") {
         await api.tendNow(null);
-        notify("The Gardener is sorting the seedbed…");
+        notify("The Gardener is sorting Unsorted…");
       } else if (s.kind === "merge-bed" && s.plot && s.bed && s.into_plot && s.into_bed) {
         const n = await api.mergeBeds(s.plot, s.bed, s.into_plot, s.into_bed);
-        notify(`Moved ${n} ${n === 1 ? "seed" : "seeds"}.`);
+        notify(`Moved ${n} ${n === 1 ? "note" : "notes"}.`);
         onChanged();
         load();
       } else if (s.plot && s.bed) {
@@ -275,7 +275,7 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
   const SeedRow = ({ s, why }: { s: SeedInsight; why: string }) => (
     <li>
       <button className="link-button" onClick={() => onOpenSeed(s.id)}>
-        {s.title || "Untitled seed"}
+        {s.title || "Untitled"}
       </button>
       <span className="muted small-text">{why}</span>
     </li>
@@ -309,7 +309,7 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
         <div className="stat-tile">
           <div className="stat-label">Important but neglected</div>
           <div className={`stat-value ${neglected.length ? "warn" : ""}`}>{neglected.length}</div>
-          <div className="muted small-text">seeds that matter and aren't being looked at</div>
+          <div className="muted small-text">notes that matter and aren't being looked at</div>
         </div>
       </div>
 
@@ -321,7 +321,7 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
               <li key={i}>
                 <span>{s.message}</span>
                 <button className="small" onClick={() => act(s)}>
-                  {s.kind === "organize" ? "Organize…" : s.kind === "tend" ? "Sort now" : s.kind === "merge-bed" ? "Move it" : "Open bed"}
+                  {s.kind === "organize" ? "Organize…" : s.kind === "tend" ? "Sort now" : s.kind === "merge-bed" ? "Move it" : "Open topic"}
                 </button>
               </li>
             ))}
@@ -355,7 +355,7 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
           <h3>👀 Getting your attention</h3>
           <p className="muted small-text">Most visited, searched and worked on this week.</p>
           {busiest.length === 0 ? (
-            <p className="muted">Open some seeds and this fills in.</p>
+            <p className="muted">Open some notes and this fills in.</p>
           ) : (
             <ul className="seed-rank">
               {busiest.map((s) => (
@@ -367,8 +367,8 @@ export function InsightsView({ onOpenSeed, onOpenBed, onChanged, onOrganize, not
       </div>
 
       <section className="insight-card">
-        <h3>🌿 Beds</h3>
-        <p className="muted small-text">Each bed's summary, written by the Gardener. Click one to read it all.</p>
+        <h3>🌿 Topics</h3>
+        <p className="muted small-text">Each topic's summary, written by the Gardener. Click one to read it all.</p>
         <div className="bed-cards">
           {data.beds.map((b) => (
             <button key={b.key} className="bed-card" onClick={() => onOpenBed(b.key)}>

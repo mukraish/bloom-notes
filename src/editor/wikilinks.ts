@@ -66,6 +66,9 @@ function decorate(doc: ProseMirrorNode, caret: { from: number; to: number } | nu
   return DecorationSet.create(doc, decos);
 }
 
+/** Whether "[[Some ti" is still being typed, rather than closed or left behind. */
+export const linkOpen = (typed: string) => !typed.includes("]") && typed.length < 120;
+
 const linkKey = new PluginKey<DecorationSet>("wikilinks");
 
 export const WikiLinks = Extension.create({
@@ -100,6 +103,8 @@ export const WikiLinks = Extension.create({
         allowSpaces: true,
         startOfLine: false,
         allowedPrefixes: null,
+        // Once the link is closed it's done: a Return after it is just a new line.
+        allow: ({ state, range }) => linkOpen(state.doc.textBetween(range.from, range.to)),
         items: async ({ query }) => {
           const q = query.replace(/\]+$/, "").trim();
           const all = titles.length ? titles : await refreshTitles();

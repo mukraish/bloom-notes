@@ -30,6 +30,12 @@ pub struct ImportReport {
     pub skipped: usize,
     pub attachments: usize,
     pub folders: Vec<String>,
+    /// Who was found in the notes, once they're in.
+    pub people: crate::people::Scan,
+    #[serde(skip)]
+    pub found: Vec<crate::people::Found>,
+    #[serde(skip)]
+    pub ids: std::collections::HashSet<String>,
 }
 
 /// A note, ready to plant.
@@ -108,7 +114,49 @@ pub fn convert(name: &str, text: &str) -> Note {
             }
         })
         .to_string();
+    // Who was there is worth keeping where you can read it.
+    let with: Vec<String> = PRESENT.iter().filter_map(|k| front.get(*k)).flat_map(names).filter(|n| !body.contains(n.as_str())).collect();
+    let body = if with.is_empty() { body } else { format!("With: {}\n\n{}", with.join(", "), body.trim()) };
     Note { title, body: body.trim().to_string(), markers, created, embeds }
+}
+
+/// Front matter that lists who was there.
+const PRESENT: &[&str] = &["attendees", "participants", "people", "with"];
+
+fn names(v: &serde_yaml::Value) -> Vec<String> {
+    let all: Vec<String> = match v {
+        serde_yaml::Value::Sequence(s) => s.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        serde_yaml::Value::String(s) => s.split([',', ';']).map(str::to_string).collect(),
+        _ => vec![],
+    };
+    all.iter().filter_map(|n| crate::people::tidy(n)).collect()
+}
+
+fn front(text: &str) -> serde_yaml::Value {
+    let text = text.replace("\r\n", "\n");
+    text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")).and_then(|(fm, _)| serde_yaml::from_str(fm).ok()).unwrap_or_default()
+}
+
+/// The people a vault note is about: a note in a People folder (or tagged
+/// #person), and anyone its front matter lists.
+pub fn people_in(folder: &str, title: &str, text: &str) -> Vec<crate::people::Found> {
+    use crate::people::Found;
+    let fm = front(text);
+    let mut out: Vec<Found> = PRESENT.iter().filter_map(|k| fm.get(*k)).flat_map(names).map(|name| Found { name, ..Default::default() }).collect();
+    let kind = |v: &str| matches!(v.to_lowercase().trim_start_matches('#'), "person" | "people" | "contact" | "contacts" | "colleague" | "colleagues" | "coworkers");
+    let tagged = fm.get("tags").map(yaml_list).unwrap_or_default().iter().any(|t| kind(t)) || fm.get("type").and_then(|t| t.as_str()).is_some_and(kind);
+    if let Some(name) = crate::people::tidy(title).filter(|_| kind(folder) || tagged) {
+        let get = |keys: &[&str]| keys.iter().find_map(|k| fm.get(*k)?.as_str().map(|s| s.trim().trim_start_matches("[[").trim_end_matches("]]").to_string())).filter(|s| !s.is_empty());
+        out.push(Found {
+            name,
+            email: get(&["email", "mail"]).filter(|e| e.contains('@')),
+            role: get(&["role", "title", "job", "position"]).filter(|r| r != title),
+            company: get(&["company", "organization", "org"]),
+            department: get(&["department", "team"]),
+            aliases: fm.get("aliases").map(names).unwrap_or_default(),
+        });
+    }
+    out
 }
 
 fn to_rfc3339(s: &str) -> Option<String> {
@@ -199,6 +247,16 @@ mod tests {
         assert_eq!(convert("x", "just text").title, "x");
         assert_eq!(convert("x", "---\ntitle: Real name\n---\nbody").title, "Real name");
         assert_eq!(convert("x", "---\ntitle: Real name\n---\nbody").body, "body");
+    }
+
+    #[test]
+    fn finds_who_a_vault_is_about() {
+        let p = people_in("People", "Sam Lee", "---\nrole: PM\nemail: sam@x.com\naliases: [Sammy]\n---\nLikes tea");
+        assert_eq!((p[0].name.as_str(), p[0].role.as_deref(), p[0].email.as_deref(), p[0].aliases.len()), ("Sam Lee", Some("PM"), Some("sam@x.com"), 1));
+        let m = "---\nattendees:\n  - \"[[Sam Lee]]\"\n  - Priya Shah\n---\nCutover";
+        assert_eq!(people_in("Meetings", "Cutover sync", m).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Sam Lee", "Priya Shah"]);
+        assert_eq!(convert("Cutover sync", m).body, "With: Sam Lee, Priya Shah\n\nCutover");
+        assert!(people_in("Projects", "Sam Lee", "x").is_empty() && people_in("People", "Org chart notes", "x").is_empty());
     }
 
     #[test]

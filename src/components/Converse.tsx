@@ -2,10 +2,14 @@
 // person, a theme or the whole farm, follow up, and come back later: every
 // conversation is saved beside your notes. Answers cite the notes they read.
 
+import { AnswerChart } from "./AnswerChart";
+import { detect, pieces, plain } from "../lib/chart";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { displayHtml } from "../lib/display";
-import type { About, BedRef, Conversation, ConversationSummary, FarmerSummary, ThemeSummary } from "../lib/types";
+import type { Almanac, About, BedRef, Conversation, ConversationSummary, FarmerSummary, ThemeSummary } from "../lib/types";
+import { Evidence } from "./Evidence";
+import { SmallModelNote } from "./Focus";
 import { richClick } from "./Rich";
 
 /** Questions people often ask about one note. */
@@ -57,9 +61,20 @@ export const FARM_STARTERS: { group: string; items: { icon: string; label: strin
 
 /** The answer as formatted Markdown, with [1]-style citations as links to the notes. */
 export function renderCited(text: string, sourceCount: number) {
-  return displayHtml(text).replace(/\[(\d+)\]/g, (all, n) =>
-    Number(n) >= 1 && Number(n) <= sourceCount ? `<button type="button" class="cite" data-cite="${n}">${all}</button>` : all,
+  return (
+    displayHtml(text)
+      .replace(/\[(\d+)\]/g, (all, n) =>
+        Number(n) >= 1 && Number(n) <= sourceCount ? `<button type="button" class="cite" data-cite="${n}">${all}</button>` : all,
+      )
+      // What the Gardener knows in general, not from your notes: said plainly.
+      .replace(/(<p>|<li>|^)\s*(?:<strong>)?Generally:?(?:<\/strong>)?:?\s*/g, (_, at) => `${at}<span class="not-notes" title="General knowledge, not from your notes. Check it before relying on it.">Not from your notes</span> `)
   );
+}
+
+/** A chart of the numbers an answer gives, when it didn't draw one itself. */
+function found(answer: string, question = "") {
+  const c = detect(answer, question.replace(/^(can you|could you|please)\s+/i, "").replace(/\?$/, "").slice(0, 80));
+  return c ? [{ chart: c }] : [];
 }
 
 const when = (iso: string) => {
@@ -126,9 +141,26 @@ export function Thread({
                 if (src) onOpenSeed(src.id);
                 else richClick(e);
               }}
-              dangerouslySetInnerHTML={{ __html: renderCited(t.text, t.sources?.length ?? 0) }}
-            />
+            >
+              {[...pieces(t.text), ...found(t.text, convo.turns[i - 1]?.text)].map((p, k) =>
+                "chart" in p ? (
+                  <AnswerChart key={k} chart={p.chart} />
+                ) : "broken" in p ? (
+                  <p key={k} className="muted small-text">
+                    The Gardener tried to draw a chart here, but it didn't come out right. Ask again for it.
+                  </p>
+                ) : (
+                  <div key={k} dangerouslySetInnerHTML={{ __html: renderCited(p.text, t.sources?.length ?? 0) }} />
+                ),
+              )}
+            </div>
+            <Evidence conversation={convo.id} turn={i} onOpen={onOpenSeed} />
             <div className="turn-foot">
+              {(t.of ?? 0) > 0 && (
+                <span className="muted small-text">
+                  Read {Math.min((t.sources ?? []).length, t.of!)} of {t.of} notes
+                </span>
+              )}
               {(t.sources ?? []).map((s, n) => (
                 <button key={s.id} className="chip-button" onClick={() => onOpenSeed(s.id)} title={s.bed ?? ""}>
                   [{n + 1}] {s.title || "Untitled"}
@@ -136,11 +168,11 @@ export function Thread({
               ))}
               <span className="turn-actions">
                 {onUse && (
-                  <button className="ghost small" onClick={() => onUse(t.text)}>
+                  <button className="ghost small" onClick={() => onUse(plain(t.text))}>
                     {useLabel}
                   </button>
                 )}
-                <button className="ghost small" onClick={() => void navigator.clipboard.writeText(t.text)}>
+                <button className="ghost small" onClick={() => void navigator.clipboard.writeText(plain(t.text))}>
                   Copy
                 </button>
               </span>
@@ -187,7 +219,7 @@ export function Thread({
 const aboutIcon = (a: About) => ({ note: "📄", all: "🌾", bed: "🛏️", theme: "🏷️", farmer: "🧑‍🌾" })[a.kind];
 
 /** The Ask page: saved conversations on the left, one open on the right. */
-export function AskView({ onOpenSeed, initial }: { onOpenSeed: (id: string) => void; initial?: string }) {
+export function AskView({ onOpenSeed, initial, almanac }: { almanac?: Almanac | null; onOpenSeed: (id: string) => void; initial?: string }) {
   const [list, setList] = useState<ConversationSummary[]>([]);
   const [open, setOpen] = useState<Conversation | null>(null);
   const [filter, setFilter] = useState("");
@@ -211,7 +243,10 @@ export function AskView({ onOpenSeed, initial }: { onOpenSeed: (id: string) => v
     if (!open) return;
     const seed = await api.createSeed(false);
     const q = [...open.turns].reverse().find((t) => t.role === "you")?.text ?? open.title;
-    await api.saveSeed({ ...seed, title: open.title, body: `**Asked:** ${q}\n\n${md}\n` });
+    // An answer drawn from a private note is private too.
+    const from = open.turns.find((t) => t.text === md)?.sources ?? open.turns.flatMap((t) => t.sources ?? []);
+    const read = await Promise.all(from.map((x) => api.loadSeed(x.id).catch(() => null)));
+    await api.saveSeed({ ...seed, title: open.title, body: `**Asked:** ${q}\n\n${md}\n`, private: read.some((x) => x?.private) });
     onOpenSeed(seed.id);
   };
 
@@ -236,6 +271,7 @@ export function AskView({ onOpenSeed, initial }: { onOpenSeed: (id: string) => v
         ))}
       </aside>
       <section className="ask-main">
+        <SmallModelNote almanac={almanac} task="ask" />
         {open ? (
           <>
             <div className="ask-head">
@@ -321,7 +357,7 @@ function NewQuestion({ onStarted }: { onStarted: (c: Conversation) => void }) {
   return (
     <div className="ask-new-page">
       <h1>🌿 Ask the Gardener</h1>
-      <p className="muted">Ask anything about your notes: analysis, predictions, ideas. Answers cite the notes they came from, and every conversation is kept here so you can come back to it.</p>
+      <p className="muted">Ask anything about your notes: analysis, predictions, ideas, or something general like what things usually cost. Answers cite the notes they came from; anything that isn't in your notes is marked so, and every conversation is kept here so you can come back to it.</p>
       <label className="ask-about">
         <span className="muted small-text">About</span>
         <select
@@ -333,9 +369,9 @@ function NewQuestion({ onStarted }: { onStarted: (c: Conversation) => void }) {
             setAbout({ kind, id: rest.join(":") } as About);
           }}
         >
-          <option value="all">🌾 The whole farm</option>
+          <option value="all">🌾 All my notes</option>
           {beds.length > 0 && (
-            <optgroup label="A bed">
+            <optgroup label="A topic">
               {beds.map((b) => (
                 <option key={b.slug} value={`bed:${b.slug}`}>
                   {b.title}
@@ -353,7 +389,7 @@ function NewQuestion({ onStarted }: { onStarted: (c: Conversation) => void }) {
             </optgroup>
           )}
           {themes.length > 0 && (
-            <optgroup label="A theme">
+            <optgroup label="A tag">
               {themes.map((t) => (
                 <option key={t.slug} value={`theme:${t.slug}`}>
                   #{t.slug}

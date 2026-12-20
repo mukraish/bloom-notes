@@ -38,7 +38,7 @@ export function composeWrapup(r: DayReview, input: WrapupInput): string {
         return `- ${m.event.title}${when}${ctx(m.event.id) || (m.seed_id ? "" : ": no notes taken")}`;
       }),
   );
-  add("Bloomed", r.bloomed.map((s) => `- ✓ ${s.text}${s.seed_title ? ` · [[${s.seed_title}]]` : ""}`));
+  add("Done", r.bloomed.map((s) => `- ✓ ${s.text}${s.seed_title ? ` · [[${s.seed_title}]]` : ""}`));
   if (input.missed.trim()) add("Also today", input.missed.trim().split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.startsWith("- ") ? l : `- ${l}`)));
   add(
     "Focus for tomorrow",
@@ -58,5 +58,7 @@ export function plainSprout(text: string): string {
 
 /** A sprout carried into tomorrow's focus: its own date chip goes (tomorrow's replaces it). */
 export function focusText(text: string): string {
-  return text.replace(/\s*\[[^\]]*\]\(date:\d{4}-\d{2}-\d{2}\)/g, "").trim();
+  const cut = text.replace(/\s*\[[^\]]*\]\(date:\d{4}-\d{2}-\d{2}\)/g, "").trim();
+  // "Renew passport due [Dec 1]" leaves its "due" behind.
+  return cut === text.trim() ? cut : cut.replace(/\s(due|by|on|before)$/i, "");
 }

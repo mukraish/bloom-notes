@@ -55,18 +55,18 @@ export function VinesPanel({ seedId, version, onOpenSeed }: { seedId: string; ve
     <>
       <section className="vines-panel">
         <h3>
-          <button className="link-button" title="All your vines, to edit many at once" onClick={() => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "vines" } }))}>
-            Vines
+          <button className="link-button" title="All your links, to edit many at once" onClick={() => window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "vines" } }))}>
+            Links <span className="nav-plain">links</span>
           </button>
           <button className="link-button small-text add-vine" onClick={() => setAdding(!adding)}>
             {adding ? "Done" : "＋ Add"}
           </button>
         </h3>
-        {links && vines.length === 0 && !adding && <p className="muted small-text">None yet. A vine is a connection you choose: add one, link a note with [[ ]], or make a suggestion below a vine.</p>}
+        {links && vines.length === 0 && !adding && <p className="muted small-text">None yet. A link is a connection you choose: add one, link a note with [[ ]], or accept a suggestion below.</p>}
         {vines.map((v) => (
           <div key={v.id} className="vine-row">
             <button className="vine" onClick={() => onOpenSeed(v.id)}>
-              <span className="ellipsis">{v.title || "Untitled seed"}</span>
+              <span className="ellipsis">{v.title || "Untitled"}</span>
             </button>
             <div className="vine-meta">
               {v.source === "link" ? (
@@ -81,7 +81,7 @@ export function VinesPanel({ seedId, version, onOpenSeed }: { seedId: string; ve
                       </option>
                     ))}
                   </select>
-                  <button className="ghost small vine-cut" onClick={() => save(v.id, { manual: false, hidden: true })} title="Remove this vine">
+                  <button className="ghost small vine-cut" onClick={() => save(v.id, { manual: false, hidden: true })} title="Remove this link">
                     ✕
                   </button>
                 </>
@@ -103,7 +103,7 @@ export function VinesPanel({ seedId, version, onOpenSeed }: { seedId: string; ve
                   setQuery("");
                 }}
               >
-                <span className="ellipsis">{t.title || "Untitled seed"}</span>
+                <span className="ellipsis">{t.title || "Untitled"}</span>
                 <span className="muted small-text">{t.place}</span>
               </button>
             ))}
@@ -114,15 +114,15 @@ export function VinesPanel({ seedId, version, onOpenSeed }: { seedId: string; ve
 
       {maybe.length > 0 && (
         <section className="vines-maybe">
-          <h3 title="The Gardener's guesses. They aren't saved in the note until you make one a vine.">Might be related</h3>
+          <h3 title="The Gardener's guesses. They aren't saved in the note until you accept one.">Might be related</h3>
           {maybe.map((v) => (
             <div key={v.id} className="vine-row maybe">
               <button className="vine" onClick={() => onOpenSeed(v.id)} title={v.why.join("\n")}>
-                <span className="ellipsis">{v.title || "Untitled seed"}</span>
+                <span className="ellipsis">{v.title || "Untitled"}</span>
               </button>
               <div className="vine-meta">
-                <button className="ghost small" onClick={() => save(v.id, { manual: true, hidden: false, kind: "related" })} title="Yes: make it a vine">
-                  🌱 Vine it
+                <button className="ghost small" onClick={() => save(v.id, { manual: true, hidden: false, kind: "related" })} title="Yes: make it a link">
+                  🌱 Link it
                 </button>
                 <button className="ghost small vine-cut" onClick={() => save(v.id, { manual: false, hidden: true })} title="Not related: stop suggesting it">
                   ✕

@@ -32,7 +32,7 @@ const DEFAULT_CLOUD: CloudSettings = {
 const TASKS: { key: keyof TaskModels; label: string; hint: string }[] = [
   { key: "quick", label: "⚡ Quick jobs", hint: "Sorting each note as you write, plant labels, scratchpad suggestions. Runs often in the background: pick something fast." },
   { key: "organize", label: "🧭 Organize", hint: "Reorganizing the whole garden: one call per note, so speed adds up." },
-  { key: "writing", label: "✍️ Writing", hint: "Reports, summaries, harvests and note tools. A bigger model writes better." },
+  { key: "writing", label: "✍️ Writing", hint: "Reports, summaries and note tools. A bigger model writes better." },
   { key: "ask", label: "🌿 Ask the Gardener", hint: "Answering your questions from your notes, with sources." },
 ];
 
@@ -259,7 +259,7 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
     const t = tests[name];
     if (!t) return null;
     if (t === "testing") return <span className="muted small-text">timing…</span>;
-    if (typeof t === "string") return <span className="warn small-text">{t}</span>;
+    if (typeof t === "string") return <span className="warn small-text">{/404|not found/i.test(t) ? `Not installed. In Terminal: ollama pull ${name}` : t}</span>;
     const speed = t.seconds - t.load_seconds;
     return (
       <span className={`small-text ${speed < 4 ? "ok" : speed < 15 ? "" : "warn"}`} title={t.answer ? `It answered “${t.answer}”` : undefined}>
@@ -295,6 +295,8 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
         </button>
       </div>
       {row("Default model", "Used for every task without its own model below.", picker(form.chat_model, (v) => set("chat_model", v), chat), form.chat_model)}
+      <details className="task-models" open={Object.values(tasks).some(Boolean) || undefined}>
+        <summary>Use a different model for some tasks</summary>
       {TASKS.map((t) =>
         row(
           t.label,
@@ -304,6 +306,7 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
         ),
       )}
       {row("🔗 Embeddings", "Finds related notes (the roots between plants). Must be an embedding model.", picker(form.embed_model, (v) => set("embed_model", v), embed.length ? embed : (models ?? [])), "")}
+      </details>
       <p className="muted small-text">
         Reasoning models (like Qwen 3.5) run with their thinking turned off, which makes them many times faster. New models: run{" "}
         <code>ollama pull &lt;name&gt;</code>, then ↻ Refresh. Models stay loaded 30 minutes after use; two large ones at once can crowd memory.

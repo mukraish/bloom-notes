@@ -139,7 +139,7 @@ export function recap(data: RecapData, picked: string[], now = new Date()): Reca
 
   const work: Work[] = (
     [
-      ["sorted", "🧭", "notes filed into the right bed", logged("sorted")],
+      ["sorted", "🧭", "notes filed into the right topic", logged("sorted")],
       ["named", "🏷️", "notes named", seeds.filter((s) => s.named_by_gardener).length],
       ["tagged", "🔖", "notes tagged", seeds.filter((s) => s.tags.length).length],
       ["related", "🔗", "related notes found", sum((s) => s.related_found)],
@@ -150,7 +150,7 @@ export function recap(data: RecapData, picked: string[], now = new Date()): Reca
       ["answer", "🌿", "questions answered", logged("answer")],
       ["tool", "🧰", "note tools run", logged("tool")],
       ["summary", "📝", "summaries written", summaries],
-      ["harvest", "🧺", "reports and harvests written", harvests],
+      ["harvest", "🧺", "reports written", harvests],
     ] as [keyof typeof MINUTES_SAVED, string, string, number][]
   )
     .map(([key, icon, label, count]) => ({ key, icon, label, count, minutes: count * MINUTES_SAVED[key] }))
@@ -189,9 +189,9 @@ export function recap(data: RecapData, picked: string[], now = new Date()): Reca
   if (bestDay >= 0) facts.push(`${new Date(2026, 0, 4 + bestDay).toLocaleDateString(undefined, { weekday: "long" })} is when you plant the most.`);
   if (peopleTop[0]) facts.push(`${peopleTop[0].name} comes up the most, in ${peopleTop[0].notes} ${peopleTop[0].notes === 1 ? "note" : "notes"}.`);
   if (longest && longest.words > 50) facts.push(`Your longest note is “${longest.title || "Untitled"}”, at ${longest.words.toLocaleString()} words.`);
-  if (!picked.length && blooms.length + data.open_sprouts > 0) facts.push(`You've finished ${Math.round((blooms.length / (blooms.length + data.open_sprouts)) * 100)}% of the sprouts you've planted.`);
+  if (!picked.length && blooms.length + data.open_sprouts > 0) facts.push(`You've finished ${Math.round((blooms.length / (blooms.length + data.open_sprouts)) * 100)}% of the to-dos you've written.`);
   const tagTop = [...byTag.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (tagTop && tagTop[1] > 1) facts.push(`Your biggest theme is #${tagTop[0]}, in ${tagTop[1]} notes.`);
+  if (tagTop && tagTop[1] > 1) facts.push(`Your biggest tag is #${tagTop[0]}, in ${tagTop[1]} notes.`);
   const thisDay = localDay(now).slice(5);
   const onThisDay = mine.filter((s) => s.created.slice(5, 10) === thisDay && s.created.slice(0, 10) !== localDay(now));
   if (onThisDay[0]) facts.push(`On this day in ${monthLabel(onThisDay[0].created.slice(0, 7), { month: "long", year: "numeric" })} you wrote “${onThisDay[0].title || "Untitled"}”.`);

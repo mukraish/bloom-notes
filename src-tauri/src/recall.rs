@@ -193,7 +193,7 @@ pub async fn tidy(app: &App, md: &str) -> Result<String> {
         return Ok(md.to_string());
     }
     if !check(app).await.ok {
-        crate::bail!("Tidy needs the Gardener: set up the Gardener in the Almanac and try again.");
+        crate::bail!("Tidy needs the Gardener: set up the Gardener in Settings and try again.");
     }
     let (shielded, kept) = shield(md);
     let prompt = format!(

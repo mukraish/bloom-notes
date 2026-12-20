@@ -6,6 +6,7 @@
 // remembered, so the same suggestion doesn't come back.
 
 import { useCallback, useEffect, useState } from "react";
+import { relativeDateLabel } from "../editor/dates";
 import { api } from "../lib/api";
 import type { GardenerResult, Inbox, SuggestedTodo, Weed } from "../lib/types";
 import type { View } from "./Sidebar";
@@ -21,13 +22,14 @@ function ago(iso: string) {
 
 /** Each kind of weed: what it's called, and what saying yes does. */
 const KINDS: Record<Weed["kind"], { icon: string; title: string; about: string; yes: string; no: string }> = {
-  empty: { icon: "🫙", title: "Empty notes", about: "Started but never written in.", yes: "Compost", no: "Keep" },
-  thin: { icon: "🍃", title: "Thin notes", about: "A few words: worth keeping, or part of another note?", yes: "Compost", no: "Keep" },
-  duplicate: { icon: "👯", title: "Likely duplicates", about: "Notes that say nearly the same thing. Merging moves everything into the newer one; the older goes to compost (restorable).", yes: "Merge", no: "Not the same" },
-  unlinked: { icon: "🔗", title: "Mentioned but not linked", about: "A note names another without linking it. Linking makes a vine between them.", yes: "Link", no: "Leave as text" },
+  sensitive: { icon: "🔒", title: "Might be private", about: "Private notes stay out of reports, shared copies and online AI. In the backup they stay locked.", yes: "Make private", no: "It's fine" },
+  empty: { icon: "🫙", title: "Empty notes", about: "Started but never written in.", yes: "Archive", no: "Keep" },
+  thin: { icon: "🍃", title: "Thin notes", about: "A few words: worth keeping, or part of another note?", yes: "Archive", no: "Keep" },
+  duplicate: { icon: "👯", title: "Likely duplicates", about: "Notes that say nearly the same thing. Merging moves everything into the newer one; the older goes to the archive (restorable).", yes: "Merge", no: "Not the same" },
+  unlinked: { icon: "🔗", title: "Mentioned but not linked", about: "A note names another without linking it. Linking connects them.", yes: "Link", no: "Leave as text" },
   quiet: { icon: "🍂", title: "Could rest", about: "Untouched for two months, nothing left to do. Resting takes them off the farm (mulch); they stay searchable, and writing in one wakes it.", yes: "Rest", no: "Keep out" },
 };
-const ORDER: Weed["kind"][] = ["duplicate", "unlinked", "empty", "thin", "quiet"];
+const ORDER: Weed["kind"][] = ["sensitive", "duplicate", "unlinked", "empty", "thin", "quiet"];
 
 /** Where an automation's result opens, if it says. */
 function viewFor(open: GardenerResult["open"]): View | null {
@@ -78,6 +80,8 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
         return api.graftSeed(w.seed_id, w.other_id!);
       case "unlinked":
         return api.linkMention(w.seed_id, w.other_id!);
+      case "sensitive":
+        return api.setPrivate(w.seed_id, true);
       case "quiet":
         return api.mulchSeeds([w.seed_id], true);
     }
@@ -100,7 +104,7 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
     };
     // Last first, since adding one renumbers those after it in the same note.
     for (const t of [...todos].sort((a, b) => b.index - a.index)) await step(() => api.acceptSuggestedSprout(t.seed_id, t.index));
-    for (const kind of ["unlinked", "duplicate", "empty", "thin", "quiet"] as const)
+    for (const kind of ["sensitive", "unlinked", "duplicate", "empty", "thin", "quiet"] as const)
       for (const w of weeds.filter((x) => x.kind === kind)) {
         if (gone.has(w.seed_id) || (w.other_id && gone.has(w.other_id))) continue;
         await step(() => yes(w));
@@ -127,9 +131,10 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
     const many = (k: number, what: string) => `${k} ${what}${k === 1 ? "" : "s"}`;
     const parts = [
       todos.length && `add ${many(todos.length, "to-do")}`,
+      count("sensitive") && `make ${many(count("sensitive"), "note")} private`,
       count("unlinked") && `make ${many(count("unlinked"), "link")}`,
       count("duplicate") && `merge ${many(count("duplicate"), "note")}`,
-      thin && `compost ${many(thin, "note")}`,
+      thin && `archive ${many(thin, "note")}`,
       count("quiet") && `rest ${many(count("quiet"), "note")}`,
     ].filter(Boolean);
     return (
@@ -152,17 +157,19 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
   return (
     <div className="page from-gardener">
       <header className="page-head">
-        <h1>📬 From the Gardener</h1>
-        <p className="muted">
+        <div>
+          <h1>📬 From the Gardener</h1>
+          <p className="muted">
           What the Gardener found or suggests, from automations like the Weekly tidy and from looking over your notes. Nothing changes until you say yes, and a no is remembered.
-        </p>
+          </p>
+        </div>
       </header>
-      <div className="fg-all">{applyAll("all", "Apply all", inbox.todos, inbox.weeds)}</div>
+      <div className="fg-all">{inbox.weeds.length > 0 && inbox.todos.length > 0 && applyAll("all", "Apply all", inbox.todos, inbox.weeds)}</div>
 
       {nothing && (
         <div className="empty-state">
           <p>🌿 Nothing waiting. The garden is tidy.</p>
-          <p className="muted small-text">Automations you turn on in Almanac → Automations put what they find here.</p>
+          <p className="muted small-text">Automations you turn on in Settings → Automations put what they find here.</p>
         </div>
       )}
 
@@ -206,7 +213,7 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
             return (
               <div key={key} className="fg-item">
                 <div className="fg-text">
-                  <span>{t.text}{t.due && <span className="muted"> · due {t.due}</span>}</span>
+                  <span>{t.text}{t.due && <span className="muted"> · due {relativeDateLabel(t.due)}</span>}</span>
                   <button className="link-button small-text" onClick={() => onNavigate({ kind: "seed", id: t.seed_id })}>
                     in “{t.title}”
                   </button>
@@ -260,7 +267,7 @@ export function FromGardener({ onNavigate, onChanged, notify }: { onNavigate: (v
                   <button disabled={busy === w.key || busy === "many"} onClick={() => void act(w.key, () => yes(w))}>
                     {k.yes}
                   </button>
-                  <button className="ghost" disabled={busy === w.key || busy === "many"} onClick={() => void act(w.key, () => api.dismissWeed(w.key))}>
+                  <button className="ghost" disabled={busy === w.key || busy === "many"} onClick={() => void act(w.key, () => (w.kind === "sensitive" ? api.clearSensitive(w.seed_id) : api.dismissWeed(w.key)))}>
                     {k.no}
                   </button>
                 </span>

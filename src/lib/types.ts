@@ -52,6 +52,8 @@ export interface Seed {
   remind_every?: string | null;
   /** Something to keep practicing: its points come back on Today, spaced out. */
   practice?: boolean;
+  /** Only for you: never used in reports, talking points or ideas. */
+  private?: boolean;
   /** On Cuttings. */
   kept?: boolean;
   /** Card colour on Cuttings. */
@@ -235,6 +237,7 @@ export interface SearchHit {
   title: string;
   bed?: string | null;
   snippet: string;
+  updated?: string;
 }
 
 export interface JiraIssue {
@@ -276,6 +279,8 @@ export interface Farmer {
   location?: string | null;
   notes?: string | null;
   pinned?: boolean;
+  /** You report to them. */
+  my_manager?: boolean;
 }
 
 /** One person as a directory describes them. */
@@ -366,8 +371,76 @@ export interface FocusItem {
   why: string[];
 }
 
+/** In focus (you said so), open, set aside, or quiet (nobody decided). */
+export type Standing = "focus" | "open" | "later" | "quiet";
+
+export interface TopicLook {
+  /** "plot/bed" */
+  key: string;
+  title: string;
+  standing: Standing;
+  heat: number;
+  /** Not in focus, but you keep opening it. */
+  drawn: boolean;
+  days_quiet: number;
+  notes: number;
+  open: number;
+  until?: string | null;
+  why?: string | null;
+  top: SeedSummary[];
+}
+
+export interface RankedTodo extends Sprout {
+  topic?: string | null;
+  group: "due" | "focus" | "open" | "quiet" | "later";
+  /** Someone else said they'd do it. */
+  theirs: boolean;
+  /** You confirmed whose it is. */
+  settled?: boolean;
+  people: string[];
+}
+
+export interface Attention {
+  topics: TopicLook[];
+  notes: Record<string, { standing: Standing; heat: number; days_quiet: number; own: boolean }>;
+  todos: RankedTodo[];
+  warm: SeedSummary[];
+  versions?: Versions[];
+}
+
+export interface Candidate {
+  target: string;
+  title: string;
+  topic: boolean;
+  because: string;
+  step?: string | null;
+  snippet: string;
+}
+
+export interface NextUp {
+  finish: Candidate[];
+  pick_up: Candidate[];
+  start: Candidate[];
+  back: Candidate[];
+  in_focus: number;
+}
+
+export interface WhereLeft {
+  title: string;
+  days_quiet: number;
+  last?: SeedSummary | null;
+  todos: Sprout[];
+  most_used: SeedSummary[];
+  since: SeedSummary[];
+}
+
 export interface Today {
   due: Sprout[];
+  /** Other open to-dos, dated later or not at all: the first few. */
+  open?: Sprout[];
+  open_count?: number;
+  /** To-dos the Gardener found, waiting for a yes or no. */
+  suggested?: number;
   reminders: SeedSummary[];
   focus: FocusItem[];
   rediscover?: { seed: SeedSummary; days_quiet: number } | null;
@@ -432,11 +505,13 @@ export interface PlanSeed {
 
 export interface OrganizePlan {
   strategy: Strategy;
-  groups: { plot: string; plot_title: string; bed: string; title: string; seeds: PlanSeed[] }[];
+  groups: { plot: string; plot_title: string; bed: string; title: string; covers?: string | null; seeds: PlanSeed[] }[];
   unsorted: PlanSeed[];
   moves: number;
   beds_before: number;
   beds_after: number;
+  /** 1:1s, which keep their own bed. */
+  one_on_ones?: number;
 }
 
 export type Scope = { kind: "all" } | { kind: "bed"; id: string } | { kind: "theme"; id: string } | { kind: "farmer"; id: string };
@@ -591,6 +666,8 @@ export interface Almanac {
   /** Transcribing meetings. */
   listen?: ListenSettings;
   persona: Persona;
+  /** What you do (see roles.ts); empty if you didn't say. */
+  role?: string;
   strategy: Strategy;
   auto_daily_report: boolean;
   auto_weekly_report: boolean;
@@ -611,6 +688,10 @@ export interface Almanac {
   tend_every_minutes: number;
   auto_tend: boolean;
   github_remote: string;
+  /** Private notes and 1:1s go in the backup encrypted. */
+  encrypt_private?: boolean;
+  /** Ask may add marked general knowledge where the notes say nothing. */
+  ask_general?: boolean;
   sync_every_minutes: number;
   auto_sync: boolean;
   google_client_id: string;
@@ -629,6 +710,34 @@ export interface RootStatus {
   jira: boolean;
   confluence: boolean;
   github_token: boolean;
+}
+
+export interface Evidence {
+  claim: string;
+  quote: string;
+  id: string;
+  title: string;
+  /** The line says the same: names, figures and who does what. */
+  sure: boolean;
+}
+
+/** A note changed on two Macs at once. */
+export interface Versions {
+  id: string;
+  title: string;
+  theirs: string;
+  copy: string;
+  yours: string;
+}
+
+export interface BackupPrivacy {
+  key: boolean;
+  locked: number;
+  exposed: number;
+  /** Notes that go up readable. */
+  readable: number;
+  /** Locked until cleared: [id, title, why if it looks sensitive]. */
+  waiting: [string, string, string | null][];
 }
 
 export interface GardenerStatus {
@@ -898,6 +1007,29 @@ export interface KeepPatch {
   practice?: boolean;
 }
 
+/** What looking for people in your notes did. */
+export interface PeopleScan {
+  added: { id: string; name: string; notes: number }[];
+  known: number;
+  notes: number;
+  references: number;
+  unsure: { name: string; line: string; shared: boolean }[];
+}
+
+/** What sharing some notes would hand over: [id, title] pairs. */
+export interface SharePlan {
+  open: [string, string][];
+  private: [string, string][];
+  sensitive: { id: string; title: string; why: string }[];
+}
+
+export interface SharedCopy {
+  path: string;
+  open: number;
+  locked: number;
+  key: string | null;
+}
+
 /** What an Obsidian import brought in. */
 export interface ImportReport {
   source: string;
@@ -905,6 +1037,7 @@ export interface ImportReport {
   skipped: number;
   attachments: number;
   folders: string[];
+  people: PeopleScan;
 }
 
 export interface LinkPreview {
@@ -1078,6 +1211,8 @@ export interface Turn {
   text: string;
   at: string;
   sources?: ConvoSource[];
+  /** How many notes there were, for a question about everything. */
+  of?: number;
 }
 
 export interface Conversation {
@@ -1114,7 +1249,7 @@ export interface GardenerResult {
 
 export interface Weed {
   key: string;
-  kind: "empty" | "thin" | "duplicate" | "quiet" | "unlinked";
+  kind: "empty" | "thin" | "duplicate" | "quiet" | "unlinked" | "sensitive";
   seed_id: string;
   title: string;
   other_id: string | null;

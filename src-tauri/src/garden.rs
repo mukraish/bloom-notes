@@ -209,6 +209,14 @@ struct FrontMatter<'a> {
     #[serde(skip_serializing_if = "is_false")]
     mulched: &'a bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    focus: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_until: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_why: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_since: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     priority: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remind: &'a Option<String>,
@@ -218,6 +226,8 @@ struct FrontMatter<'a> {
     practice: &'a bool,
     #[serde(skip_serializing_if = "is_false")]
     kept: &'a bool,
+    #[serde(skip_serializing_if = "is_false")]
+    private: &'a bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: &'a Option<String>,
     #[serde(skip_serializing_if = "is_false")]
@@ -247,11 +257,16 @@ pub fn render(seed: &Seed) -> Result<String> {
         tended: &seed.tended,
         composted: &seed.composted,
         mulched: &seed.mulched,
+        focus: &seed.focus,
+        focus_until: &seed.focus_until,
+        focus_why: &seed.focus_why,
+        focus_since: &seed.focus_since,
         priority: &seed.priority,
         remind: &seed.remind,
         remind_every: &seed.remind_every,
         practice: &seed.practice,
         kept: &seed.kept,
+        private: &seed.private,
         color: &seed.color,
         pinned: &seed.pinned,
     };

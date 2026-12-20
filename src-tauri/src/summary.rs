@@ -36,7 +36,7 @@ fn private(key: &str) -> bool {
 /// Writes (or rewrites) the summary of a bed ("plot/bed"), field or the
 /// seedbed. Unchanged ones keep their summary unless `force`.
 pub async fn summarize(app: &App, key: &str, force: bool) -> Result<BedSummary> {
-    let seeds = app.seeds_in(key)?;
+    let seeds = app.summed_up(key)?;
     let hash = App::summary_hash(&seeds);
     let saved = app.index.lock().unwrap_or_else(|p| p.into_inner()).summary(key)?;
     let put = |text: &str, views: &[SummaryView], hash: &str| -> Result<()> {

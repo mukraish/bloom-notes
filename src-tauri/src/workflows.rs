@@ -5,6 +5,7 @@
 //! recap), and suggestions for what you'd usually do but haven't lately.
 
 use crate::app::{now, summarize, App};
+use crate::cite::{self, Tense};
 use crate::error::Result;
 use crate::garden::HARVEST_PLOT;
 use crate::gardener::{check, gardener_system, ollama};
@@ -34,19 +35,26 @@ pub struct ReportKind {
     pub days: i64,
     /// How often it's usually written, for "you usually…" suggestions.
     pub every_days: i64,
-    sections: &'static str,
+    #[serde(skip)]
+    sections: &'static [Section],
 }
 
+/// One part of a report: its heading, what belongs there, and whether plans may go in it.
+#[derive(Debug, Clone, Copy)]
+struct Section(&'static str, &'static str, Tense);
+
 pub fn report_kinds() -> Vec<ReportKind> {
+    use Tense::{Any, Done};
+    let k = |key, name, icon, blurb, days, every_days, sections| ReportKind { key, name, icon, blurb, days, every_days, sections };
     vec![
-        ReportKind { key: "daily", name: "Daily wrap-up", icon: "🌇", blurb: "What happened today and what's next.", days: 1, every_days: 1, sections: "## Done today, ## In progress, ## Tomorrow" },
-        ReportKind { key: "weekly", name: "Weekly summary", icon: "🗓️", blurb: "The week's progress, decisions and what's next.", days: 7, every_days: 7, sections: "## Highlights, ## Progress, ## Decisions, ## Blockers & risks, ## Next week" },
-        ReportKind { key: "quarterly", name: "Quarterly review", icon: "📈", blurb: "Themes, outcomes and lessons from the last 90 days.", days: 90, every_days: 90, sections: "## Outcomes, ## Themes, ## What worked, ## What didn't, ## Next quarter" },
-        ReportKind { key: "status", name: "Status report", icon: "🚦", blurb: "For your manager or stakeholders: on track, at risk, asks.", days: 14, every_days: 14, sections: "## Overall status (one line: On track / At risk / Off track, and why), ## Progress, ## Risks & blockers, ## Asks, ## Next" },
-        ReportKind { key: "value", name: "Value & savings", icon: "💰", blurb: "The value delivered: time, money, risk avoided, who benefits.", days: 30, every_days: 30, sections: "## Value delivered, ## Savings (time, cost, risk; mark estimates as estimates), ## Who benefited, ## Still to prove" },
-        ReportKind { key: "decisions", name: "Decision log", icon: "⚖️", blurb: "Every decision in your notes, with context and owner.", days: 90, every_days: 30, sections: "## Decisions (one bullet each: **decision** — why, who, when)" },
-        ReportKind { key: "risks", name: "Risks & blockers", icon: "🧱", blurb: "What's in the way, from your notes and Thorns.", days: 30, every_days: 14, sections: "## Blockers, ## Risks, ## Scope creep, ## Suggested actions" },
-        ReportKind { key: "brief", name: "One-page brief", icon: "📄", blurb: "A shareable summary of a bed, theme or person.", days: 3650, every_days: 0, sections: "## In one line, ## Background, ## Where it stands, ## Open questions, ## Next steps" },
+        k("daily", "Daily wrap-up", "🌇", "What happened today and what's next.", 1, 1, &[Section("Done today", "what was finished or moved", Done), Section("In progress", "what is under way", Any), Section("Tomorrow", "what comes next", Any)]),
+        k("weekly", "Weekly summary", "🗓️", "The week's progress, decisions and what's next.", 7, 7, &[Section("Progress", "what was finished or moved forward, the most valuable first", Done), Section("Blockers & risks", "what is stuck, waiting or could go wrong", Any), Section("Next week", "what comes next, with who and when", Any)]),
+        k("quarterly", "Quarterly review", "📈", "Outcomes and lessons from the last 90 days.", 90, 90, &[Section("Outcomes", "results delivered", Done), Section("What worked", "things the notes say went well", Any), Section("What didn't", "friction, slips and rework", Any), Section("Next quarter", "what is planned", Any)]),
+        k("status", "Status report", "🚦", "For your manager or stakeholders: on track, at risk, asks.", 14, 14, &[Section("Progress", "what was finished or moved forward", Done), Section("Risks & blockers", "what is stuck, waiting or could slip, and on whom", Any), Section("Asks", "decisions, answers or help we are waiting for from other people, naming them; not what I owe or will do myself", Any), Section("Next", "what comes next, with who and when", Any)]),
+        k("value", "Value & savings", "💰", "The value delivered, and what's still only expected.", 30, 30, &[Section("Delivered", "value that has already happened, with its numbers", Done), Section("Expected, not yet proven", "value or savings planned, proposed or estimated, with its numbers", Any), Section("Who benefits", "the people or teams it helps, and how", Any)]),
+        k("decisions", "Decision log", "⚖️", "Every decision in your notes, in your words, with its source.", 90, 30, &[]),
+        k("risks", "Risks & blockers", "🧱", "What's in the way, from your notes and the friction in them.", 30, 14, &[Section("Blockers", "work that is stuck now, and on whom", Any), Section("Risks", "what could go wrong or slip", Any), Section("Scope creep", "work growing past what was agreed", Any)]),
+        k("brief", "One-page brief", "📄", "A shareable summary of a topic, tag or person.", 3650, 0, &[Section("Background", "what this is and why it matters", Any), Section("Where it stands", "the latest state", Any), Section("Open questions", "what is not settled", Any), Section("Next steps", "what comes next, with who and when", Any)]),
     ]
 }
 
@@ -62,7 +70,7 @@ fn scope_label(app: &App, scope: &Scope) -> String {
 /// The seeds a report reads: in scope, edited within `days`, newest first.
 pub(crate) fn gather(app: &App, scope: &Scope, days: i64) -> Result<Vec<Seed>> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-    let all: Vec<Seed> = app.live_seeds();
+    let all: Vec<Seed> = app.readable_seeds();
     let ids: Option<Vec<String>> = match scope {
         Scope::All => None,
         Scope::Bed(k) => Some(app.seeds_in(k)?.into_iter().map(|s| s.id).collect()),
@@ -78,57 +86,43 @@ pub(crate) fn gather(app: &App, scope: &Scope, days: i64) -> Result<Vec<Seed>> {
     Ok(out)
 }
 
-fn material(seeds: &[Seed], budget: usize) -> String {
-    let mut m = String::new();
-    for s in seeds {
-        let per = (budget / seeds.len().max(1)).clamp(400, 1500);
-        m.push_str(&format!("\n### {} (edited {})\n{}\n", if s.title.is_empty() { "Untitled" } else { &s.title }, &s.updated[..10.min(s.updated.len())], s.body.chars().take(per).collect::<String>()));
-        if m.len() > budget {
-            break;
-        }
-    }
-    m
-}
-
 /// Writes a report and plants it in Harvests. Returns the new seed.
 ///
 /// The numbers, charts and tables are worked out here from the notes, so
 /// they're exact; the Gardener only writes the short words around them.
 pub async fn report(app: &App, kind: &str, scope: Scope) -> Result<Seed> {
     let k = report_kinds().into_iter().find(|k| k.key == kind).ok_or_else(|| crate::error::Error::msg("Unknown report."))?;
-    let seeds = gather(app, &scope, k.days)?;
+    let all = gather(app, &scope, k.days)?;
+    // Reports get passed on, so 1:1s and private notes stay out, unless the
+    // report is about that person or that bed: then it's for you.
+    let for_you = matches!(&scope, Scope::Farmer(_)) || matches!(&scope, Scope::Bed(b) if b.starts_with(crate::garden::ONE_ON_ONE_PLOT));
+    let found = all.len();
+    let seeds: Vec<Seed> = all.into_iter().filter(|s| for_you || App::shareable(s)).collect();
+    let left_out = found - seeds.len();
     let label = scope_label(app, &scope);
-    let thorns = if matches!(k.key, "risks" | "status" | "weekly") { app.thorns().unwrap_or_default() } else { vec![] };
     let in_scope: std::collections::HashSet<&str> = seeds.iter().map(|s| s.id.as_str()).collect();
-    let thorns: Vec<_> = thorns.into_iter().filter(|t| matches!(scope, Scope::All) || in_scope.contains(t.seed_id.as_str())).collect();
+    let thorns = if matches!(k.key, "risks" | "status" | "weekly") { app.thorns().unwrap_or_default() } else { vec![] };
+    // What your notes say is in the way, not how tidy the garden is.
+    let thorns: Vec<_> = thorns.into_iter().filter(|t| t.line.is_some() && in_scope.contains(t.seed_id.as_str())).collect();
     let facts = Facts::of(app, &seeds, &thorns, k.days);
 
     let mut words = String::new();
-    if check(app).await.ok && !seeds.is_empty() {
-        let a = app.almanac();
-        let thorn_text = thorns.iter().take(10).map(|t| format!("- {} ({})", t.text, t.category.as_deref().unwrap_or("friction"))).collect::<Vec<_>>().join("\n");
-        let prompt = format!(
-            "Today is {}. Notes about {label} from the last {} days:\n{}\n{}\n\
-             The report already shows these figures as charts and tables, so don't repeat them or list to-dos: {}.\n\n\
-             Write the words of a {} in Markdown. Start with one line: **In short:** then one or two plain sentences on what mattered most. \
-             Then these sections: {}. At most 3 bullets per section, each under 15 words: what changed, why it matters, names, dates, ticket keys. \
-             Leave out any section with nothing new, and skip routine updates. Under 180 words in all. \
-             Only use facts from the notes. Don't add a title.{}",
-            chrono::Local::now().format("%Y-%m-%d (%A)"),
-            k.days.min(365),
-            material(&seeds, 14000),
-            if thorn_text.is_empty() { String::new() } else { format!("\nFriction noted (thorns):\n{thorn_text}\n") },
-            facts.gist(),
-            k.name.to_lowercase(),
-            k.sections,
-            if a.strategy == crate::strategy::Strategy::Gfd { " Lead with the value delivered." } else { "" },
-        );
-        match ollama(app).chat_text(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt).await {
-            Ok(t) => words = tidy_words(&t),
+    if k.key == "decisions" {
+        // Your own words, word for word: nothing here for a model to get wrong.
+        let open: Vec<String> = seeds.iter().flat_map(|s| crate::threads::undecided(&s.body).into_iter().map(move |l| cite::bullet(&l, s))).take(20).collect();
+        words = if open.is_empty() { "## Still open\n\nNothing in these notes is waiting for a decision.".into() } else { format!("## Still open\n\n{}", open.join("\n")) };
+    } else if check(app).await.ok && !seeds.is_empty() {
+        match write_words(app, &k, &seeds, &facts, &label).await {
+            Ok(t) => words = t,
             Err(e) => eprintln!("bloom: report failed: {e}"),
         }
     }
-    let body = compose(&k, &facts, &words, &seeds, &label);
+    let mut body = compose(&k, &facts, &words, &seeds, &label);
+    if for_you {
+        body.push_str("\n\n🔒 _Drawn from your 1:1s and private notes too: for you, not to pass on._");
+    } else if left_out > 0 {
+        body.push_str(&format!("\n\n_{left_out} {} left out: 1:1s, private notes and drafts are never used in reports._", if left_out == 1 { "note was" } else { "notes were" }));
+    }
 
     let title = format!(
         "{} · {}{}",
@@ -152,34 +146,76 @@ pub async fn report(app: &App, kind: &str, scope: Scope) -> Result<Seed> {
     Ok(s)
 }
 
-/// The Gardener's words, trimmed: no title it added anyway, no sections it
-/// left empty, no runaway bullet lists.
-fn tidy_words(t: &str) -> String {
-    let mut out: Vec<String> = vec![];
-    let mut bullets = 0;
-    for line in t.trim().lines() {
-        let l = line.trim_end();
-        if l.starts_with("# ") {
-            continue;
-        }
-        if l.starts_with("## ") {
-            // drop the previous heading if nothing followed it
-            if out.last().is_some_and(|p| p.starts_with("## ")) {
-                out.pop();
-            }
-            bullets = 0;
-        } else if l.trim_start().starts_with(['-', '*']) && !l.trim_start().starts_with("**") {
-            bullets += 1;
-            if bullets > 4 {
-                continue;
-            }
-        }
-        out.push(l.to_string());
+/// The Gardener's words around the figures. Each point names the lines it came
+/// from and is dropped unless they bear it out (see cite.rs).
+async fn write_words(app: &App, k: &ReportKind, seeds: &[Seed], facts: &Facts, label: &str) -> Result<String> {
+    let a = app.almanac();
+    let notes = cite::number(seeds, 14000);
+    let keys: Vec<String> = k.sections.iter().map(|s| text::slugify(s.0).replace('-', "_")).collect();
+    let mut props = serde_json::Map::new();
+    props.insert("summary".into(), cite::points_schema("the one or two things that mattered most", 2));
+    for (key, s) in keys.iter().zip(k.sections) {
+        props.insert(key.clone(), cite::points_schema(s.1, 4));
     }
-    while out.last().is_some_and(|p| p.starts_with("## ") || p.trim().is_empty()) {
-        out.pop();
+    let required: Vec<&String> = props.keys().collect();
+    let schema = serde_json::json!({ "type": "object", "required": required, "properties": props });
+    let prompt = format!(
+        "Today is {}. Notes about {label} from the last {} days, with every line numbered (`- [ ]` is an open to-do, `- [x]` a done one):\n{}\n\n\
+         I'm writing a {}. Fill in:\n- `summary`: the one or two things that mattered most\n{}\n\n\
+         Each point: `text`, one plain sentence under 18 words that says only what its lines say, with their names, numbers and dates (\"I\" for me, the author); \
+         `lines`, the numbers of the lines it comes from. Keep who does what for whom exactly as written. \
+         Something planned, proposed, estimated or undecided must be said that way, never as done. \
+         Don't repeat a point in two places. Leave a list empty rather than fill it with something vague.{}",
+        chrono::Local::now().format("%Y-%m-%d (%A)"),
+        k.days.min(365),
+        notes.text,
+        k.name.to_lowercase(),
+        keys.iter().zip(k.sections).map(|(key, s)| format!("- `{key}` ({}): {}", s.0, s.1)).collect::<Vec<_>>().join("\n"),
+        if a.strategy == crate::strategy::Strategy::Gfd { " Put the most valuable things first." } else { "" },
+    );
+    let v = ollama(app).chat_json(a.model(crate::almanac::Task::Writing), &gardener_system(a.persona), &prompt, schema).await?;
+    let mut said: Vec<String> = vec![];
+    let mut take = |key: &str, tense: Tense, most: usize| -> Vec<(String, &Seed)> {
+        let mut out = vec![];
+        for x in v[key].as_array().into_iter().flatten() {
+            let Some(t) = x["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+            let Some(from) = notes.supports(t, &cite::lines_of(x), tense) else { continue };
+            if out.len() < most && !said.iter().any(|s| crate::quality::same_todo(s, t)) {
+                said.push(t.to_string());
+                out.push((t.to_string(), from));
+            }
+        }
+        out
+    };
+    let sections: Vec<(&str, Vec<(String, &Seed)>)> = keys.iter().zip(k.sections).map(|(key, s)| (s.0, take(key, s.2, 4))).collect();
+    // The summary may repeat a section: it's the short read.
+    let gist: Vec<String> = v["summary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            let t = x["text"].as_str()?.trim();
+            notes.supports(t, &cite::lines_of(x), Tense::Any)?;
+            Some(if t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") })
+        })
+        .take(2)
+        .collect();
+    let mut md = String::new();
+    if k.key == "status" {
+        md.push_str(&facts.standing());
     }
-    out.join("\n").trim().to_string()
+    if !gist.is_empty() {
+        md.push_str(&format!("**In short:** {}\n\n", gist.join(" ")));
+    }
+    for (title, points) in sections.into_iter().filter(|s| !s.1.is_empty()) {
+        md.push_str(&format!("## {title}\n\n"));
+        for (t, from) in points {
+            md.push_str(&cite::bullet(&t, from));
+            md.push('\n');
+        }
+        md.push('\n');
+    }
+    Ok(md.trim().to_string())
 }
 
 /// A ```chart block: its kind and title, then one row per line.
@@ -228,7 +264,11 @@ impl Facts {
         let title = |s: &Seed| if s.title.is_empty() { "Untitled".to_string() } else { s.title.clone() };
 
         let sprouts: Vec<Sprout> = seeds.iter().flat_map(|s| text::sprouts(&s.id, &title(s), s.bed.as_deref(), &s.body)).collect();
-        let mut open: Vec<Sprout> = sprouts.iter().filter(|s| !s.done).cloned().collect();
+        // In the order you're giving them attention, without what you set aside.
+        let ranked = app.attention().map(|a| a.todos).unwrap_or_default();
+        let place = |s: &Sprout| ranked.iter().position(|t| t.todo.seed_id == s.seed_id && t.todo.line == s.line);
+        let mut open: Vec<Sprout> = sprouts.iter().filter(|s| !s.done && place(s).is_none_or(|i| ranked[i].group != "later")).cloned().collect();
+        open.sort_by_key(|s| place(s).unwrap_or(usize::MAX));
         // overdue first, then soonest due, then the rest
         open.sort_by(|a, b| match (&a.due, &b.due) {
             (Some(x), Some(y)) => x.cmp(y),
@@ -304,7 +344,7 @@ impl Facts {
         let mut people: HashMap<String, usize> = HashMap::new();
         let mut meetings = 0;
         for s in seeds {
-            *fields.entry(s.plot.as_deref().map(|p| app.bed_title(p)).unwrap_or_else(|| "Seedbed".into())).or_default() += 1;
+            *fields.entry(s.plot.as_deref().map(|p| app.bed_title(p)).unwrap_or_else(|| "Unsorted".into())).or_default() += 1;
             for p in text::people(&s.body) {
                 *people.entry(p.name).or_default() += 1;
             }
@@ -315,13 +355,8 @@ impl Facts {
 
         let decisions = seeds
             .iter()
-            .flat_map(|s| {
-                s.body
-                    .lines()
-                    .filter(|l| crate::threads::classify_line(l) == Some(crate::threads::ThreadKind::Decision))
-                    .map(move |l| (cell(l.trim_start_matches(['-', '*', ' '])), cell(&title(s)), s.updated.get(..10).unwrap_or("").to_string()))
-            })
-            .take(30)
+            .flat_map(|s| crate::threads::decisions(&s.body).into_iter().map(move |l| (cell(&l), cell(&title(s)), s.updated.get(..10).unwrap_or("").to_string())))
+            .take(40)
             .collect();
         let thorns = thorns.iter().take(12).map(|t| (cell(&t.text), cell(&t.seed_title), t.quiet_days)).collect();
 
@@ -341,18 +376,15 @@ impl Facts {
         }
     }
 
-    /// The figures in one line, so the Gardener knows what's already shown.
-    fn gist(&self) -> String {
-        format!(
-            "{} notes ({} new), {} to-dos done, {} open ({} overdue), {} decisions, {} friction points",
-            self.notes,
-            self.new,
-            self.done,
-            self.open.len(),
-            self.overdue,
-            self.decisions.len(),
-            self.thorns.len()
-        )
+    /// On track or at risk, from what's overdue and in the way rather than a guess.
+    fn standing(&self) -> String {
+        let n = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+        let why: Vec<String> = [n(self.overdue, "to-do overdue", "to-dos overdue"), n(self.thorns.len(), "friction point", "friction points")].into_iter().flatten().collect();
+        if why.is_empty() {
+            "🟢 **On track:** nothing in these notes is overdue or in the way.\n\n".into()
+        } else {
+            format!("🟡 **Needs attention:** {}.\n\n", why.join(", "))
+        }
     }
 
     fn stats(&self, k: &ReportKind) -> String {
@@ -445,10 +477,10 @@ impl Facts {
 /// Puts a report together: the short read first, the figures, the
 /// Gardener's sections, then the tables to act on.
 fn compose(k: &ReportKind, f: &Facts, words: &str, seeds: &[Seed], label: &str) -> String {
-    let (gist, rest) = match words.split_once('\n') {
-        Some((first, rest)) if first.contains("In short") => (first.trim().to_string(), rest.trim().to_string()),
-        _ if words.contains("In short") && !words.contains('\n') => (words.to_string(), String::new()),
-        _ => (String::new(), words.to_string()),
+    // The short read comes before the figures, the sections after.
+    let (gist, rest) = match words.find("## ") {
+        Some(i) => (words[..i].trim().to_string(), words[i..].trim().to_string()),
+        None => (words.trim().to_string(), String::new()),
     };
     let mut out = String::new();
     if !gist.is_empty() {
@@ -475,7 +507,7 @@ fn compose(k: &ReportKind, f: &Facts, words: &str, seeds: &[Seed], label: &str) 
     } else if words.is_empty() && !seeds.is_empty() {
         out.push_str("## Notes\n\n");
         for s in seeds.iter().take(12) {
-            out.push_str(&format!("- {}\n", if s.title.is_empty() { "Untitled seed" } else { &s.title }));
+            out.push_str(&format!("- {}\n", if s.title.is_empty() { "Untitled" } else { &s.title }));
         }
         out.push('\n');
     }
@@ -598,6 +630,9 @@ async fn run_note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>
         return crate::prep::prep(app, seed_id, tool).await;
     }
     let seed = app.load(seed_id)?;
+    if !app.may_read(&seed) {
+        crate::bail!("This note is private, and the Gardener is set to an online service. Choose “On this Mac” in Settings to use its tools here.");
+    }
     let kind = crate::prep::context(app, &seed).kind;
     // Deterministic first: what your other notes in this bed usually have.
     let usual = usual_sections(app, &seed)?;
@@ -605,7 +640,7 @@ async fn run_note_tool(app: &App, seed_id: &str, tool: &str, focus: Option<&str>
         if tool == "gaps" {
             return Ok(gaps_by_hand(&usual, &seed, &kind));
         }
-        crate::bail!("This needs the Gardener: set up the Gardener in the Almanac and try again.");
+        crate::bail!("This needs the Gardener: set up the Gardener in Settings and try again.");
     }
     let a = app.almanac();
     let body: String = seed.body.chars().take(6000).collect();
@@ -987,7 +1022,7 @@ pub fn workflows(app: &App) -> Result<Workflows> {
     };
     expect("status", active >= 1 || live.len() >= 10, "Most managers expect a regular status update: on track, at risk, and what you need.".into(), &mut suggestions);
     expect("decisions", decisions >= 2, format!("{decisions} notes record decisions. A decision log keeps them findable when someone asks “why did we…?”"), &mut suggestions);
-    expect("risks", thorns >= 3, format!("{thorns} thorns are open. A risks & blockers summary makes them visible before they bite."), &mut suggestions);
+    expect("risks", thorns >= 3, format!("{thorns} friction points are open. A risks & blockers summary makes them visible before they cost you."), &mut suggestions);
     expect("value", active >= 1, "Document the value you're delivering: time saved, cost, risk avoided. It's what reviews and budgets ask for.".into(), &mut suggestions);
     // People you usually meet but haven't lately.
     if let Ok(f) = app.farmers() {
@@ -1035,11 +1070,7 @@ mod tests {
     #[test]
     fn reports_lead_with_figures_and_keep_words_short() {
         let k = report_kinds().into_iter().find(|k| k.key == "weekly").unwrap();
-        let words = "# Weekly\n**In short:** Shipped the login fix.\n## Highlights\n- a\n- b\n- c\n- d\n- e\n- f\n## Decisions\n## Next week\n- plan";
-        let words = tidy_words(words);
-        assert!(!words.contains("# Weekly"));
-        assert!(!words.contains("## Decisions"), "an empty section is dropped");
-        assert!(!words.contains("- f"), "bullets are capped");
+        let words = "**In short:** Shipped the login fix.\n\n## Highlights\n\n- a · [[x]]";
         let f = Facts {
             notes: 3, new: 1, done: 2, open: vec![Sprout { text: "Call Sam".into(), seed_title: "1:1".into(), due: Some("2000-01-01".into()), ..Default::default() }],
             overdue: 1, meetings: 1, activity: vec![("Mon 1".into(), 1), ("Tue 2".into(), 2)], activity_unit: "day",
@@ -1050,6 +1081,7 @@ mod tests {
         assert!(body.contains("```chart\nstats At a glance\nNotes: 3"));
         assert!(body.contains("Overdue: 1 !"));
         assert!(body.contains("```chart\ncolumns Notes written, by day\nMon 1: 1"));
+        assert!(f.standing().contains("1 to-do overdue"));
         assert!(body.contains("```chart\nbars Where the work went\nShipping: 2"));
         assert!(body.contains("Call Sam | 1:1 | 2000-01-01 !"));
         assert!(body.contains("Use Postgres | Arch | 2026-12-01"));

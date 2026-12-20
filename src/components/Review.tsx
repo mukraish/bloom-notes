@@ -14,7 +14,7 @@ const KIND: Record<ThreadKind, { label: string; icon: string }> = {
   idea: { label: "Idea", icon: "💡" },
   question: { label: "Question", icon: "❓" },
   structure: { label: "Garden", icon: "🧭" },
-  thorn: { label: "Thorn", icon: "🌵" },
+  thorn: { label: "Friction", icon: "🌵" },
 };
 
 export const THORN: Record<ThornCategory, { label: string; icon: string; push: string }> = {
@@ -75,8 +75,8 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
         });
       }, 260);
       const said: Partial<Record<ThreadAction, string>> = {
-        todo: "Added a to-do. It's in Sprouts now.",
-        ticket: "Noted the ticket in the seed.",
+        todo: "Added a to-do. You'll find it in To-dos.",
+        ticket: "Added the ticket to the note.",
         snooze: "Snoozed for a week.",
         archive: "Archived the project.",
       };
@@ -87,7 +87,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
     }
   };
 
-  if (!items) return <div className="page muted">{thorns ? "Looking for thorns…" : "Looking for loose threads…"}</div>;
+  if (!items) return <div className="page muted">{thorns ? "Looking for friction…" : "Looking for loose threads…"}</div>;
   const shown = items.filter((t) => filter === "all" || groupOf(t) === filter);
   const strategy = almanac?.strategy ?? "topics";
   const order = thorns ? (Object.keys(THORN) as Group[]) : (Object.keys(KIND) as Group[]);
@@ -98,7 +98,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
         <div>
           {thorns ? (
             <>
-              <h1>🌵 Thorns</h1>
+              <h1>🌵 Friction</h1>
               <p className="muted">
                 Friction in how you work: scope creep, blockers, interruptions, rework, and things working against how you organize. Deal with
                 each one deliberately: push back, chase, re-plan, or note it and move on. Mark anything with 🌵 in a note to add it here.
@@ -132,7 +132,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
       {shown.length === 0 && (
         <div className="review-empty">
           <div className="review-empty-icon">{thorns ? "🌿" : "🌤️"}</div>
-          <strong>{thorns ? "No thorns." : "No loose threads."}</strong>
+          <strong>{thorns ? "Nothing in the way." : "No loose threads."}</strong>
           <p className="muted">
             {thorns ? "Nothing is fighting you right now." : "Everything you've talked about has a to-do, a ticket, or recent attention."}
           </p>
@@ -143,7 +143,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
         {shown.map((t) => {
           const g = label(groupOf(t));
           const isTyping = typing?.key === t.key;
-          const bedLabel = t.bed ? t.bed.replace(/-/g, " ") : "Seedbed";
+          const bedLabel = t.bed ? t.bed.replace(/-/g, " ") : "Unsorted";
           const isBed = t.line == null;
           const push = thorns ? THORN[(t.category ?? "friction") as ThornCategory].push : "";
           return (
@@ -158,7 +158,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
               <blockquote className="thread-text">{t.text}</blockquote>
               <div className="thread-meta">
                 <button className="link-button" onClick={() => onOpenSeed(t.seed_id)}>
-                  {t.seed_title || "Untitled seed"}
+                  {t.seed_title || "Untitled"}
                 </button>
                 <span className="muted"> · {bedLabel}</span>
               </div>

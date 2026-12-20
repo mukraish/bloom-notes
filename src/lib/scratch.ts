@@ -80,21 +80,21 @@ export function consequences(p: Route, tree: GardenTree | null, today = new Date
   const stamp = today.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const lines = p.formatted.split("\n").filter((l) => l.trim()).length;
   if (p.action === "append" && p.seed_id) {
-    out.push(`Adds ${lines} ${lines === 1 ? "line" : "lines"} to the end of “${p.seed_title || "Untitled seed"}”, under “From the scratchpad · ${stamp}”.`);
+    out.push(`Adds ${lines} ${lines === 1 ? "line" : "lines"} to the end of “${p.seed_title || "Untitled"}”, under “From the scratchpad · ${stamp}”.`);
   } else {
     const where = p.bed
       ? `${tree?.plots.find((x) => x.slug === p.plot)?.title ?? p.plot} / ${p.bed_title ?? p.bed}`
-      : "the seedbed, for the Gardener to sort later";
-    if (p.new_bed) out.push(`Starts a new bed, ${where}.`);
-    out.push(`Creates a new seed “${p.title.trim() || firstWords(p.formatted)}” in ${where}.`);
+      : "Unsorted, for the Gardener to sort later";
+    if (p.new_bed) out.push(`Starts a new topic, ${where}.`);
+    out.push(`Creates a new note “${p.title.trim() || firstWords(p.formatted)}” in ${where}.`);
   }
   const todos = count(/^\s*[-*+] \[ \]/gm, p.formatted);
-  if (todos) out.push(`${todos} open ${todos === 1 ? "to-do shows" : "to-dos show"} in Sprouts${/\(date:|due|by (mon|tue|wed|thu|fri)/i.test(p.formatted) ? " with a due date" : ""}.`);
+  if (todos) out.push(`${todos} open ${todos === 1 ? "to-do shows" : "to-dos show"} in To-dos${/\(date:|due|by (mon|tue|wed|thu|fri)/i.test(p.formatted) ? " with a due date" : ""}.`);
   const people = new Set([...p.formatted.matchAll(/\[@([^\]]+)\]\(person:|(?:^|\s)@([A-Za-z][\w.-]*)/g)].map((m) => m[1] ?? m[2]));
-  if (people.size) out.push(`Links it to ${[...people].map((n) => `@${n}`).join(", ")} on the Farmers page.`);
+  if (people.size) out.push(`Links it to ${[...people].map((n) => `@${n}`).join(", ")} on the People page.`);
   const themes = new Set([...p.formatted.matchAll(/\[#([^\]]+)\]\(theme:|(?:^|\s)#([A-Za-z][\w-]+)/g)].map((m) => m[1] ?? m[2]));
   if (themes.size) out.push(`Tags ${[...themes].map((t) => `#${t}`).join(", ")}.`);
-  if (/🌵/.test(p.formatted)) out.push("Shows up in Thorns.");
+  if (/🌵/.test(p.formatted)) out.push("Shows up under Friction.");
   out.push(partsOf(p).length > 1 ? `Takes these ${partsOf(p).length} parts off the scratchpad.` : "Takes this piece off the scratchpad.");
   return out;
 }
@@ -119,7 +119,7 @@ export function hints(pieces: Piece[]): Hint[] {
   for (const [key, ix] of byDest) {
     if (ix.length < 2) continue;
     const p = pieces[ix[0]];
-    const where = key.startsWith("seed:") ? `“${p.seed_title || "Untitled seed"}”` : `a new seed “${p.title}”`;
+    const where = key.startsWith("seed:") ? `“${p.seed_title || "Untitled"}”` : `a new note “${p.title}”`;
     out.push({ kind: "merge", message: `${ix.length} pieces are going to ${where}. Merge them into one?`, pieces: ix });
   }
   pieces.forEach((p, i) => {

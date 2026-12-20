@@ -1,6 +1,7 @@
 //! Bloom Notes desktop app.
 
 mod almanac;
+mod attention;
 mod app;
 mod error;
 mod garden;
@@ -14,6 +15,9 @@ mod practice;
 mod keep;
 mod previews;
 mod obsidian;
+mod people;
+mod sensitive;
+mod share;
 mod reminders;
 mod mcp;
 mod threads;
@@ -23,6 +27,9 @@ mod model;
 mod fields;
 mod links;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+mod cite;
+#[cfg(test)]
+mod compare;
 mod cloud;
 mod automations;
 mod day;
@@ -43,6 +50,7 @@ mod rhythm;
 mod ollama;
 mod persona;
 mod roots;
+mod sealed;
 mod secrets;
 mod sync;
 mod text;
@@ -118,6 +126,19 @@ fn restore_seed(app: S, id: String) -> Result<()> {
 #[tauri::command]
 fn move_seed(app: S, id: String, plot: Option<String>, bed: Option<String>) -> Result<Seed> {
     app.move_seed(&id, plot, bed)
+}
+
+/// A new topic, named by you, with this note in it.
+#[tauri::command]
+fn new_topic(app: S, id: String, title: String, area: Option<String>) -> Result<Seed> {
+    let s = app.new_topic(&id, &title, area)?;
+    app.emit("garden-changed");
+    Ok(s)
+}
+
+#[tauri::command]
+fn topic_areas(app: S) -> Vec<(String, String)> {
+    app.topic_areas()
 }
 
 #[tauri::command]
@@ -278,7 +299,7 @@ fn start_organize(app: S, handle: AppHandle) -> Result<organize::OrganizeJob> {
     tauri::async_runtime::spawn(async move {
         let result = gardener::plan_organize(&app).await.map_err(|e| e.to_string());
         let summary = match &result {
-            Ok(p) => Some(format!("{} notes into {} beds · {} would move. Open the Almanac to look it over.", p.groups.iter().map(|g| g.seeds.len()).sum::<usize>() + p.unsorted.len(), p.beds_after, p.moves)),
+            Ok(p) => Some(format!("{} notes into {} topics · {} would move. Open Settings to look it over.", p.groups.iter().map(|g| g.seeds.len()).sum::<usize>() + p.unsorted.len(), p.beds_after, p.moves)),
             Err(_) if app.organize.cancelled() => None,
             Err(e) => Some(format!("It stopped: {e}")),
         };
@@ -431,7 +452,10 @@ async fn directory_google(app: S<'_>, handle: AppHandle) -> Result<Vec<directory
 
 #[tauri::command]
 fn directory_apply(app: S, entries: Vec<directory::Entry>) -> Result<usize> {
-    directory::apply(&app, entries)
+    let n = directory::apply(&app, entries)?;
+    // The people you just brought in are referred to where your notes name them.
+    people::refer_to_known(&app)?;
+    Ok(n)
 }
 
 #[tauri::command]
@@ -459,7 +483,7 @@ fn note_titles(app: S) -> Vec<TitleEntry> {
         .live_seeds()
         .into_iter()
         .filter(|s| !s.title.trim().is_empty())
-        .map(|s| TitleEntry { place: s.bed.clone().map(|b| b.replace('-', " ")).unwrap_or_else(|| "Seedbed".into()), id: s.id, title: s.title, updated: s.updated })
+        .map(|s| TitleEntry { place: s.bed.clone().map(|b| b.replace('-', " ")).unwrap_or_else(|| "Unsorted".into()), id: s.id, title: s.title, updated: s.updated })
         .collect();
     v.sort_by(|a, b| b.updated.cmp(&a.updated));
     v
@@ -734,6 +758,7 @@ fn discard_organize(app: S) {
 fn apply_organize(app: S, plan: OrganizePlan) -> Result<usize> {
     let n = app.apply_organize(&plan)?;
     app.organize.clear();
+    app.emit("organize-progress");
     Ok(n)
 }
 
@@ -796,6 +821,46 @@ fn apply_routes(app: S, routes: Vec<Route>) -> Result<Vec<Seed>> {
     let seeds = app.apply_routes(routes)?;
     app.emit("garden-changed");
     Ok(seeds)
+}
+
+/// What matters now, what's set aside, what went quiet.
+#[tauri::command]
+fn attention(app: S) -> Result<attention::Attention> {
+    app.attention()
+}
+
+#[tauri::command]
+fn whats_next(app: S) -> Result<attention::NextUp> {
+    app.whats_next()
+}
+
+#[tauri::command]
+fn where_left(app: S, target: String) -> Result<attention::WhereLeft> {
+    app.where_left(&target)
+}
+
+#[tauri::command]
+fn set_focus(app: S, target: String, focus: Option<String>, until: Option<String>, why: Option<String>) -> Result<()> {
+    app.set_focus(&target, focus.as_deref(), until, why)?;
+    app.emit("garden-changed");
+    Ok(())
+}
+
+#[tauri::command]
+fn revive(app: S, target: String) -> Result<attention::WhereLeft> {
+    let left = app.revive(&target)?;
+    app.emit("garden-changed");
+    Ok(left)
+}
+
+#[tauri::command]
+fn visit_topic(app: S, key: String) -> Result<()> {
+    app.index.lock().unwrap_or_else(|p| p.into_inner()).record_activity(&key, index::TOPIC, 1.0)
+}
+
+#[tauri::command]
+async fn forage_meaning(app: S<'_>, query: String) -> Result<Vec<SearchHit>> {
+    app.search_meaning(&query).await
 }
 
 #[tauri::command]
@@ -899,7 +964,71 @@ fn root_status(app: S) -> RootStatus {
 /// Imports an Obsidian vault: a folder, or a git repository to clone.
 #[tauri::command]
 async fn import_obsidian(app: S<'_>, source: String) -> Result<obsidian::ImportReport> {
-    app.import_obsidian(&source)
+    let mut report = app.import_obsidian(&source)?;
+    app.emit("garden-changed");
+    // The notes are in either way; a scan that fails can be run again from People.
+    match people::scan(&app, std::mem::take(&mut report.found), &report.ids).await {
+        Ok(s) => report.people = s,
+        Err(e) => eprintln!("bloom: looking for people failed: {e}"),
+    }
+    Ok(report)
+}
+
+/// What sharing these notes would give away.
+#[tauri::command]
+async fn share_plan(app: S<'_>, scope: workflows::Scope) -> Result<share::Plan> {
+    share::plan(&app, &scope)
+}
+
+#[tauri::command]
+async fn share_notes(app: S<'_>, scope: workflows::Scope, include_private: bool, leave_out: Vec<String>, into: String) -> Result<share::Shared> {
+    share::make(&app, &scope, include_private, &leave_out, &app::expand_home(&into).as_ref())
+}
+
+#[tauri::command]
+async fn open_shared(app: S<'_>, from: String, key: Option<String>) -> Result<share::Opened> {
+    if obsidian::is_git_url(&from) {
+        let dir = obsidian::clone(&from)?;
+        return share::open(&app, &dir.path().join("vault"), key.as_deref());
+    }
+    share::open(&app, &app::expand_home(&from).as_ref(), key.as_deref())
+}
+
+#[tauri::command]
+async fn set_private(app: S<'_>, id: String, on: bool) -> Result<model::Seed> {
+    let s = if on { sensitive::make_private(&app, &id)? } else { app.not_private(&id)? };
+    app.emit("garden-changed");
+    Ok(s)
+}
+
+/// "Anyone may read this one."
+#[tauri::command]
+async fn clear_sensitive(app: S<'_>, id: String) -> Result<()> {
+    sensitive::clear(&app, &id)?;
+    app.emit("garden-changed");
+    Ok(())
+}
+
+/// Why a note looks like it should be private, if it does.
+#[tauri::command]
+async fn looks_sensitive(app: S<'_>, id: String) -> Result<Option<String>> {
+    Ok(sensitive::found(&app).into_iter().find(|(s, _)| s.id == id).map(|(_, w)| w))
+}
+
+/// Looks through every note for people, adds them, and refers to them.
+#[tauri::command]
+async fn scan_people(app: S<'_>) -> Result<people::Scan> {
+    people::scan(&app, vec![], &Default::default()).await
+}
+
+#[tauri::command]
+async fn undo_people_scan(app: S<'_>) -> Result<usize> {
+    people::undo(&app)
+}
+
+#[tauri::command]
+async fn not_a_person(app: S<'_>, id: String) -> Result<()> {
+    people::not_a_person(&app, &id)
 }
 
 #[tauri::command]
@@ -920,6 +1049,101 @@ fn set_secret(name: String, value: String) -> Result<()> {
 #[tauri::command]
 fn delete_secret(name: String) -> Result<()> {
     secrets::delete(&name)
+}
+
+/// Whether private notes are encrypted in the backup, and what that leaves open.
+#[tauri::command]
+async fn backup_privacy(app: S<'_>) -> Result<model::BackupPrivacy> {
+    let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
+    let (readable, waiting) = sensitive::standing(&app);
+    Ok(model::BackupPrivacy { key: secrets::has(BACKUP_KEY), locked: sealed::locked(&root), exposed: sync::exposed(&root).await, readable, waiting })
+}
+
+const BACKUP_KEY: &str = "backup_key";
+
+/// A new key, for you to save. Bloom keeps it only once you say you have,
+/// and never shows it again.
+#[tauri::command]
+fn new_backup_key() -> String {
+    sealed::Key::new().to_text()
+}
+
+/// The key Bloom made, now that it's been saved.
+#[tauri::command]
+async fn keep_backup_key(app: S<'_>, key: String) -> Result<()> {
+    let _one = app.syncing.lock().await;
+    let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
+    secrets::set(BACKUP_KEY, &sealed::use_new(&root, &key)?.to_text())
+}
+
+/// The key from another Mac, or the passphrase that backup was made with.
+#[tauri::command]
+fn use_backup_key(app: S, key: String) -> Result<()> {
+    let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
+    secrets::set(BACKUP_KEY, &sealed::typed_key(&root, &key)?.to_text())
+}
+
+/// A key from words you chose, instead of one Bloom made.
+#[tauri::command]
+async fn choose_backup_passphrase(app: S<'_>, phrase: String) -> Result<()> {
+    let _one = app.syncing.lock().await;
+    let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
+    secrets::set(BACKUP_KEY, &sealed::choose_words(&root, &phrase)?.to_text())
+}
+
+/// Starts this Mac from a backup. Says how many notes came, and how many are
+/// still locked because they need the recovery key.
+#[tauri::command]
+async fn restore_backup(app: S<'_>, remote: String, key: Option<String>) -> Result<(usize, usize)> {
+    let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
+    {
+        let _one = app.syncing.lock().await;
+        let has_notes = !app.live_seeds().is_empty();
+        // Already fetched, and back with the key: go straight to opening them.
+        if !(has_notes && sealed::locked(&root) > 0) && !(sealed::locked(&root) > 0 && key.is_some()) {
+            sync::restore(&root, &remote, secrets::get("github_token").as_deref()).await?;
+        }
+        if let Some(k) = key.filter(|k| !k.trim().is_empty()) {
+            let k = sealed::typed_key(&root, &k)?;
+            sealed::unlock(&root, &k)?;
+            secrets::set(BACKUP_KEY, &k.to_text())?;
+            // What came encrypted goes back encrypted.
+            let mut a = app.almanac();
+            a.encrypt_private = true;
+            app.save_almanac(a)?;
+        }
+    }
+    app.reindex()?;
+    app.emit("garden-changed");
+    Ok((app.live_seeds().len(), sealed::locked(&root)))
+}
+
+/// Each claim in an answer or a report, beside the words it rests on.
+#[tauri::command]
+fn evidence(app: S, conversation: Option<String>, turn: Option<usize>, seed_id: Option<String>) -> Result<Vec<cite::Evidence>> {
+    if let (Some(id), Some(at)) = (conversation, turn) {
+        let c = convo::load(&app, &id)?;
+        let Some(t) = c.turns.get(at) else { return Ok(vec![]) };
+        let seeds: Vec<Option<Seed>> = t.sources.iter().map(|s| app.load(&s.id).ok()).collect();
+        let refs: Vec<Option<&Seed>> = seeds.iter().map(Option::as_ref).collect();
+        return Ok(cite::evidence(&cite::cited_claims(&t.text, &refs)));
+    }
+    let Some(id) = seed_id else { return Ok(vec![]) };
+    let report = app.load(&id)?;
+    let seeds = app.live_seeds();
+    Ok(cite::evidence(&cite::report_claims(&report.body, &seeds)))
+}
+
+#[tauri::command]
+fn set_whose(app: S, seed_id: String, todo: String, theirs: bool) -> Result<()> {
+    app.set_whose(&seed_id, &todo, theirs)
+}
+
+#[tauri::command]
+fn settle_versions(app: S, copy: String, keep: String) -> Result<()> {
+    app.settle_versions(&copy, &keep)?;
+    app.emit("garden-changed");
+    Ok(())
 }
 
 #[tauri::command]
@@ -983,21 +1207,22 @@ const GUIDE_TOPICS: &[(&str, &str)] = &[
     ("names", "Why is everything named after a garden?"),
     ("lifecycle", "How do notes move through the garden?"),
     ("seed", "What is a seed?"),
-    ("seedbed", "What is the Seedbed? What is the Scratchpad?"),
-    ("beds", "What is a bed? What is a field or plot?"),
-    ("strategies", "How are my beds organized?"),
-    ("sprouts", "What is a sprout? What does bloomed mean?"),
+    ("seedbed", "What are Unsorted and the Scratchpad?"),
+    ("beds", "What is a topic? What is a field?"),
+    ("strategies", "How are my topics organized?"),
+    ("sprouts", "How do to-dos work?"),
+    ("focus", "How does Bloom decide what to show first?"),
     ("gardener", "What does the Gardener do?"),
     ("garden", "What do the plants in the Garden mean?"),
-    ("rest", "What are mulch, compost and harvests?"),
+    ("rest", "What do resting, archiving and reports do?"),
     ("cuttings", "What is a cutting?"),
-    ("review", "What are Review and Thorns?"),
-    ("people", "Who are Farmers? What are themes?"),
+    ("review", "What are Review and Friction?"),
+    ("people", "How do people and tags work?"),
     ("roots", "What are roots and soil?"),
     ("day", "What are the morning brief and the wrap-up?"),
     ("automations", "What does Bloom do on its own?"),
     ("from-gardener", "Where do suggestions and automation results go?"),
-    ("vines", "What are vines? How do I connect notes?"),
+    ("vines", "How do I connect notes?"),
     ("ideas", "Can the Gardener suggest ideas?"),
     ("agile", "How do I get ready for standup, retro or planning?"),
     ("transcribe", "Can Bloom transcribe a meeting?"),
@@ -1018,7 +1243,7 @@ fn build_help_menu(handle: &AppHandle) -> tauri::Result<()> {
             h
         }
     };
-    help.append(&MenuItem::with_id(handle, "guide:welcome", "Bloom Field Guide", true, None::<&str>)?)?;
+    help.append(&MenuItem::with_id(handle, "guide:welcome", "Bloom Help", true, None::<&str>)?)?;
     help.append(&MenuItem::with_id(handle, "guide:setup", "Set up Bloom…", true, None::<&str>)?)?;
     help.append(&PredefinedMenuItem::separator(handle)?)?;
     for (id, question) in GUIDE_TOPICS.iter().skip(1) {
@@ -1035,12 +1260,12 @@ fn build_help_menu(handle: &AppHandle) -> tauri::Result<()> {
 }
 
 fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
-    let new_seed = MenuItem::with_id(handle, "new", "New seed", true, None::<&str>)?;
+    let new_seed = MenuItem::with_id(handle, "new", "New note", true, None::<&str>)?;
     let open = MenuItem::with_id(handle, "open", "Open Bloom Notes", true, None::<&str>)?;
     let morning = MenuItem::with_id(handle, "morning", "☀️ Start my day", true, None::<&str>)?;
     let wrapup = MenuItem::with_id(handle, "wrapup", "🌇 Wrap up my day", true, None::<&str>)?;
     let listen = MenuItem::with_id(handle, "listen", "🎙 Transcribe a meeting / stop", true, None::<&str>)?;
-    let tend = MenuItem::with_id(handle, "tend", "Tend the garden now", true, None::<&str>)?;
+    let tend = MenuItem::with_id(handle, "tend", "Tidy my notes now", true, None::<&str>)?;
     let sync = MenuItem::with_id(handle, "sync", "Back up now", true, None::<&str>)?;
     let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(handle)?;
@@ -1069,6 +1294,7 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
                 "tend" => {
                     tauri::async_runtime::spawn(async move {
                         let _ = gardener::tend(&app, None).await;
+                        sensitive::look(&app, false).await;
                     });
                 }
                 "sync" => {
@@ -1147,6 +1373,8 @@ pub fn run() {
                         let _ = gardener::tend(&watched, None).await;
                         gardener::refresh_summaries(&watched, 3).await;
                     }
+                    gardener::embed_missing(&watched, 20).await;
+                    sensitive::look(&watched, false).await;
                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 }
             });
@@ -1208,6 +1436,8 @@ pub fn run() {
             restore_seed,
             move_seed,
             list_beds,
+            new_topic,
+            topic_areas,
             forage,
             vines_for,
             list_sprouts,
@@ -1215,6 +1445,13 @@ pub fn run() {
             accept_suggested_sprout,
             garden_view,
             mulch_seeds,
+            attention,
+            whats_next,
+            where_left,
+            set_focus,
+            revive,
+            visit_topic,
+            forage_meaning,
             graft_seed,
             record_active,
             strategies,
@@ -1286,6 +1523,15 @@ pub fn run() {
             templates,
             link_preview,
             import_obsidian,
+            scan_people,
+            share_plan,
+            share_notes,
+            open_shared,
+            set_private,
+            looks_sensitive,
+            clear_sensitive,
+            undo_people_scan,
+            not_a_person,
             connection_info,
             save_connection,
             save_connections,
@@ -1339,6 +1585,15 @@ pub fn run() {
             set_secret,
             delete_secret,
             gardener_status,
+            backup_privacy,
+            new_backup_key,
+            keep_backup_key,
+            use_backup_key,
+            choose_backup_passphrase,
+            restore_backup,
+            evidence,
+            settle_versions,
+            set_whose,
             tend_now,
             harvest,
             check_ollama,

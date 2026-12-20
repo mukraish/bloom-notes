@@ -17,24 +17,24 @@ const CONDITION_LABEL: Record<Condition, string> = {
   wilting: "Wilting",
   rotting: "Rotting",
   overgrown: "Overgrown",
-  "gone-to-seed": "Gone to seed",
+  "gone-to-seed": "All done",
   dormant: "Dormant",
 };
 
 const FORM_ICON: Record<Form, string> = { tree: "🌳", flower: "🌸", fruit: "🍉" };
-const FORM_LABEL: Record<Form, string> = { tree: "Tree · a hub", flower: "Flower · a few ties", fruit: "Sprout · a loose end" };
+const FORM_LABEL: Record<Form, string> = { tree: "Tree · a hub", flower: "Flower · a few ties", fruit: "To-do · a loose end" };
 
 /** Notes waiting to be sorted before the Nursery feels crowded. */
 const NURSERY_LIMIT = 10;
 const STAGE_ORDER: Stage[] = ["bloomed", "budding", "growing", "sprouting", "seedling", "seed"];
 
 const ACTION_LABEL: Record<NudgeAction, string> = {
-  open: "☀️ Tend it",
-  compost: "🍂 Compost",
+  open: "☀️ Tidy it",
+  compost: "🍂 Archive",
   "prune-split": "✂️ Prune",
   "prune-bloomed": "🧺 Pick the fruit",
   snooze: "Later",
-  mulch: "🌾 Mulch",
+  mulch: "🌾 Rest",
   graft: "🌿 Graft",
 };
 
@@ -331,7 +331,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
     }
   };
 
-  const name = (p: Plant | undefined) => `“${p?.title || "Untitled seed"}”`;
+  const name = (p: Plant | undefined) => `“${p?.title || "Untitled"}”`;
 
   const act = (id: string, action: NudgeAction, other?: string | null) => {
     const p = byId.get(id);
@@ -344,13 +344,13 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
         setPickedId(null);
         return play({ id, kind: "mulch", label: "🌾 resting" }, async () => {
           await api.mulchSeeds([id], true);
-          return `${name(p)} is resting under mulch. Write in it any time to wake it up.`;
+          return `${name(p)} is resting. Write in it any time to wake it up.`;
         });
       case "compost":
         setPickedId(null);
         return play({ id, kind: "compost" }, async () => {
           await api.compostSeed(id);
-          return `${name(p)} went to the compost. It's in 🍂 Compost if you need it.`;
+          return `${name(p)} went to the archive. It's in 🍂 Archive if you need it.`;
         });
       case "graft":
         if (!other) return setGraftOpen(true);
@@ -365,11 +365,11 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
           return "I'll remind you next week.";
         });
       case "prune-split":
-        return play({ id, kind: "harvest", label: "✂️" }, async () => `Pruned into ${(await api.pruneSplit(id)).length} seeds.`);
+        return play({ id, kind: "harvest", label: "✂️" }, async () => `Pruned into ${(await api.pruneSplit(id)).length} notes.`);
       case "prune-bloomed":
         return play({ id, kind: "harvest", label: `+${p?.done_sprouts ?? ""} 🍎` }, async () => {
           await api.pruneBloomed(id);
-          return "Fruit picked: finished sprouts cleared (git history keeps them).";
+          return "Fruit picked: finished to-dos cleared (git history keeps them).";
         });
     }
   };
@@ -380,7 +380,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
     setPickedId(null);
     play({ id: ids[0], kind: "mulch", label: `🌾 ${ids.length} resting` }, async () => {
       await api.mulchSeeds(ids, true);
-      return `Mulched ${ids.length} quiet seeds. The garden has room to breathe.`;
+      return `Rested ${ids.length} quiet notes. The garden has room to breathe.`;
     });
   };
 
@@ -502,11 +502,11 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
               <div style={{ width: `${score}%`, background: score >= 62 ? "#62b851" : score >= 45 ? "#e3b53a" : "#d0602b" }} />
             </div>
           </div>
-          <div className={`hud-chip ${over > 0 ? "over" : ""}`} title="Active seeds, and how many the garden holds comfortably">
+          <div className={`hud-chip ${over > 0 ? "over" : ""}`} title="Active notes, and how many the garden holds comfortably">
             🌱 {total}
             <span className="muted"> / {data.capacity}</span>
           </div>
-          <div className="hud-level" title={`${lvl.toNext} more finished sprouts to level ${lvl.lv + 1}`}>
+          <div className="hud-level" title={`${lvl.toNext} more finished to-dos to level ${lvl.lv + 1}`}>
             <span className="hud-level-badge">Lv {lvl.lv}</span>
             <div className="hud-bar small">
               <div style={{ width: `${Math.round(lvl.progress * 100)}%` }} />
@@ -531,8 +531,8 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
               <div key={f.key}>
                 <strong>{f.title} is crowded:</strong>{" "}
                 {f.key === "nursery"
-                  ? `${f.size} notes are waiting to be sorted (about ${f.limit} is plenty). Tend them so they find a bed.`
-                  : `${f.size} beds, where about ${f.limit} is plenty. Move the least valuable to ${data.fields?.find((x) => x.rests)?.title ?? "a resting field"} so the rest get done.`}
+                  ? `${f.size} notes are waiting to be sorted (about ${f.limit} is plenty). Tidy them so they find a topic.`
+                  : `${f.size} topics, where about ${f.limit} is plenty. Move the least valuable to ${data.fields?.find((x) => x.rests)?.title ?? "a resting field"} so the rest get done.`}
               </div>
             ))}
           </div>
@@ -545,8 +545,8 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
         <div className="farm-alert">
           <span className="farm-alert-icon">🌾</span>
           <div>
-            <strong>The garden is overcrowded.</strong> {total} seeds are growing and it holds {data.capacity} comfortably, so the ones that
-            matter get lost. Rest the {data.mulch_suggestions.length} quietest under mulch; they come back when you write in them.
+            <strong>The garden is overcrowded.</strong> {total} notes are growing and it holds {data.capacity} comfortably, so the ones that
+            matter get lost. Rest the {data.mulch_suggestions.length} quietest; they come back when you write in them.
           </div>
           <button onClick={mulchSuggested} disabled={busy || !data.mulch_suggestions.length}>
             Mulch {data.mulch_suggestions.length}
@@ -560,10 +560,10 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
       <div className={`farm-stage ${display === "tree" ? "lineage" : ""} ${picked ? "picked" : ""}`}>
         <div className="farm-tools" onPointerDown={(e) => e.stopPropagation()}>
           <div className="farm-zoom farm-views" role="tablist" aria-label="View">
-            <button role="tab" aria-selected={display === "garden"} className={display === "garden" ? "on" : ""} title="Your work as a farm you tend" onClick={() => setDisplay("garden")}>
+            <button role="tab" aria-selected={display === "garden"} className={display === "garden" ? "on" : ""} title="Your work as a farm" onClick={() => setDisplay("garden")}>
               🌻 Garden
             </button>
-            <button role="tab" aria-selected={display === "tree"} className={display === "tree" ? "on" : ""} title="How your notes hang together: field → bed → note, with ties" onClick={() => setDisplay("tree")}>
+            <button role="tab" aria-selected={display === "tree"} className={display === "tree" ? "on" : ""} title="How your notes hang together: field → topic → note, with ties" onClick={() => setDisplay("tree")}>
               🌳 Tree
             </button>
           </div>
@@ -608,7 +608,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
           data-zoomed={display === "garden" && z > 1 ? "" : undefined}
         >
           {total === 0 && data.mulch.length === 0 ? (
-            <div className="farm-empty">Nothing planted yet. Start a seed and it will sprout here.</div>
+            <div className="farm-empty">Nothing planted yet. Write a note and it will sprout here.</div>
           ) : display === "tree" ? (
             <FamilyTree
               fields={fields}
@@ -664,7 +664,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
           </button>
           {logOpen && (
             <div className="quest-list">
-              {data.nudges.length === 0 && <p className="quest-done">✨ Every plant is happy. Nice work, gardener.</p>}
+              {data.nudges.length === 0 && <p className="quest-done">✨ Nothing has gone quiet or overdue.</p>}
               {data.nudges.map((n: Nudge) => (
                 <div
                   key={n.seed_id}
@@ -698,7 +698,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
             <div className="plant-card-head" style={{ backgroundImage: `linear-gradient(135deg, ${MOUND[picked.condition]}33, transparent)` }}>
               <div className="plant-card-icon">{picked.stage === "seed" || picked.stage === "seedling" ? "🌰" : FORM_ICON[picked.form]}</div>
               <div className="plant-card-heading">
-                <h3 className="plant-card-title">{picked.title || "Untitled seed"}</h3>
+                <h3 className="plant-card-title">{picked.title || "Untitled"}</h3>
                 <div className="plant-card-meta">
                   <span className="pill cond-pill" style={{ background: MOUND[picked.condition] }}>
                     {CONDITION_LABEL[picked.condition]}
@@ -729,7 +729,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
 
             {picked.open_items.length > 0 && (
               <details className="plant-fold" open={picked.open_items.some((s) => s.overdue)}>
-                <summary>🌱 Open sprouts <span className="count">{picked.open_items.length}</span></summary>
+                <summary>🌱 Open to-dos <span className="count">{picked.open_items.length}</span></summary>
                 <ul className="plant-sprouts">
                   {picked.open_items.slice(0, 5).map((s, i) => (
                     <li key={i} className={s.overdue ? "overdue" : ""}>
@@ -750,9 +750,9 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                   const other = byId.get(l.id);
                   return (
                     <span key={l.id} className="root-link">
-                      <button className="root-chip" onClick={() => show(l.id)} disabled={!other} title={other ? other.summary : "Resting under mulch"}>
+                      <button className="root-chip" onClick={() => show(l.id)} disabled={!other} title={other ? other.summary : "Resting"}>
                         <i style={{ background: other ? MOUND[other.condition] : "#c9b48a" }} />
-                        {l.title || "Untitled seed"}
+                        {l.title || "Untitled"}
                         {l.kind && <em className="root-kind"> · {l.kind}</em>}
                       </button>
                       {!l.manual && !l.why && l.because && <span className="root-because">similar topic: {l.because}</span>}
@@ -788,7 +788,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                     .sort((x, y) => (x.title || "").localeCompare(y.title || ""))
                     .map((o) => (
                       <option key={o.id} value={o.id}>
-                        {o.label} · {o.title || "Untitled seed"}
+                        {o.label} · {o.title || "Untitled"}
                       </option>
                     ))}
                 </select>
@@ -811,13 +811,13 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                 <summary>More…</summary>
                 <div className="plant-more-menu">
               <button className="small" disabled={busy} onClick={() => act(picked.id, "mulch")} title="Rest it off the farm until you write in it again">
-                🌾 Mulch
+                🌾 Rest
               </button>
-              <button className="small" disabled={busy || picked.links.length === 0} onClick={() => setGraftOpen(!graftOpen)} title="Merge it into a related seed">
+              <button className="small" disabled={busy || picked.links.length === 0} onClick={() => setGraftOpen(!graftOpen)} title="Merge it into a related note">
                 🌿 Graft
               </button>
               <button className="small compost" disabled={busy} onClick={() => act(picked.id, "compost")}>
-                🍂 Compost
+                🍂 Archive
               </button>
                 </div>
               </details>
@@ -829,7 +829,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
                   .filter((l) => byId.has(l.id))
                   .map((l) => (
                     <button key={l.id} className="ghost small" onClick={() => act(picked.id, "graft", l.id)}>
-                      🌿 {l.title || "Untitled seed"} <span className="muted">{Math.round(l.score * 100)}% alike</span>
+                      🌿 {l.title || "Untitled"} <span className="muted">{Math.round(l.score * 100)}% alike</span>
                     </button>
                   ))}
               </div>
@@ -843,8 +843,8 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
             <div className="plant-card-head">
               <div className="plant-card-icon">🌾</div>
               <div className="plant-card-heading">
-                <h3 className="plant-card-title">The mulch heap</h3>
-                <p className="muted small-text">Resting seeds don't wilt or nag. Write in one, or wake it here, to bring it back.</p>
+                <h3 className="plant-card-title">Resting notes</h3>
+                <p className="muted small-text">Resting notes don't wilt or nag. Write in one, or wake it here, to bring it back.</p>
               </div>
               <button className="ghost small close" onClick={() => setPileOpen(false)} aria-label="Close">
                 ✕
@@ -855,7 +855,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
               {data.mulch.map((p) => (
                 <li key={p.id}>
                   <span>
-                    {FORM_ICON[p.form]} {p.title || "Untitled seed"}
+                    {FORM_ICON[p.form]} {p.title || "Untitled"}
                     <span className="muted small-text"> · {p.open_sprouts} open</span>
                   </span>
                   <button className="small" disabled={busy} onClick={() => wake(p.id)}>
@@ -902,7 +902,7 @@ export function GardenView({ tree, onOpen, onChanged, notify }: Props) {
             <strong>
               🪧 {hover.p.label}
             </strong>
-            <span>{hover.p.title || "Untitled seed"}</span>
+            <span>{hover.p.title || "Untitled"}</span>
             <span>
               <i className="dot" style={{ background: MOUND[hover.p.condition] }} /> {CONDITION_LABEL[hover.p.condition]} · {hover.p.connections}{" "}
               {hover.p.connections === 1 ? "connection" : "connections"}

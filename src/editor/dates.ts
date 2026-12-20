@@ -39,6 +39,47 @@ export function resolveDateWord(word: string, now: Date): string | null {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/** A deadline at the end of what's typed: "by Wednesday ", "due Dec 28 ", "before 1/15 ". */
+export const DEADLINE =
+  /(?:^|\s)(?:by|before|due|until)\s+((?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?|\d{1,2}\/\d{1,2}|today|tonight|tomorrow|eod)[.,;]?\s$/i;
+
+/** The date a deadline means: the next such weekday, or the nearest such day
+ * of the year that isn't long past. */
+export function resolveDeadline(word: string, now: Date): string | null {
+  const w = word.trim().toLowerCase().replace(/[.,;]$/, "");
+  const word_ = resolveDateWord(w === "tonight" ? "today" : w, now);
+  if (word_) return word_;
+  const day = DAYS.findIndex((d) => w.startsWith(d));
+  if (day >= 0 && !/\d/.test(w)) return toIsoDate(addDays(now, ((day - now.getDay() + 7) % 7) || 7));
+  const named = w.match(/^([a-z]{3})[a-z]*\.? (\d{1,2})/);
+  const slashed = w.match(/^(\d{1,2})\/(\d{1,2})$/);
+  const month = named ? MONTHS.findIndex((m) => m.toLowerCase() === named[1]) : slashed ? Number(slashed[1]) - 1 : -1;
+  const date = Number((named ?? slashed)?.[2]);
+  if (month < 0 || month > 11 || !date) return null;
+  for (const year of [now.getFullYear(), now.getFullYear() + 1]) {
+    const d = new Date(year, month, date);
+    if (d.getDate() !== date) return null;
+    if ((now.getTime() - d.getTime()) / 86_400_000 < 60) return toIsoDate(d);
+  }
+  return null;
+}
+
+/** Turns the deadline that ends a to-do line into a date: "- [ ] Review it by
+ * tomorrow" → "… by [Tomorrow](date:2026-12-20)". Other lines are left alone. */
+export function datedTodos(markdown: string, now: Date = new Date()): string {
+  return markdown
+    .split("\n")
+    .map((line) => {
+      if (!/^\s*[-*+] \[ \] /.test(line)) return line;
+      const word = `${line.trimEnd()} `.match(DEADLINE)?.[1];
+      const iso = word && resolveDeadline(word, now);
+      if (!word || !iso) return line;
+      const at = line.toLowerCase().lastIndexOf(word.toLowerCase());
+      return `${line.slice(0, at)}[${relativeDateLabel(iso, now)}](date:${iso})${line.slice(at + word.length)}`;
+    })
+    .join("\n");
+}
+
 /** "Today", "Tomorrow", "Fri", "Dec 19" or "Dec 19, 2027". */
 export function relativeDateLabel(iso: string, now: Date = new Date()): string {
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);

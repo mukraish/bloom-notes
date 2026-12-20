@@ -54,6 +54,9 @@ pub struct Farmer {
     pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// You report to them: a 1:1 with them is prepared from your side.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub my_manager: bool,
     /// Added by hand (vs. found in your notes).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
@@ -304,11 +307,18 @@ fn same_person(a: &Farmer, b: &Farmer) -> Option<String> {
     None
 }
 
+/// What a seed says about who's in it, counting `[[Sam Lee]]` when that's someone you know.
+pub fn refs(roster: &Roster, seed: &Seed) -> Vec<Mention> {
+    let mut out = mentions(seed);
+    out.extend(crate::links::wikilinks(&seed.body).into_iter().filter(|t| roster.resolve(t, None).is_some()).map(|name| Mention { name, email: None, from_meeting: false }));
+    out
+}
+
 /// Which farmers each seed mentions: seed id -> farmer ids.
 pub fn who_is_where(roster: &Roster, seeds: &[Seed]) -> HashMap<String, Vec<(String, bool)>> {
     let mut out: HashMap<String, Vec<(String, bool)>> = HashMap::new();
     for s in seeds {
-        for m in mentions(s) {
+        for m in refs(roster, s) {
             if let Some(i) = roster.resolve(&m.name, m.email.as_deref()) {
                 let v = out.entry(s.id.clone()).or_default();
                 let id = roster.farmers[i].id.clone();

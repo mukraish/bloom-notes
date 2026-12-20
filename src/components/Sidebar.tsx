@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { GardenTree, OrganizeJob, SeedSummary } from "../lib/types";
+import type { Attention, GardenTree, OrganizeJob, SeedSummary , TopicLook } from "../lib/types";
 import { duration } from "./Strategies";
+import { daysAgo, workingOn } from "./Focus";
 
 export type View =
   | { kind: "today" }
@@ -33,6 +34,10 @@ export type View =
 
 interface Props {
   tree: GardenTree | null;
+  attention?: Attention | null;
+  /** A report being written, or one that just got done. */
+  report?: { state: "writing" | "ready"; title: string; id?: string } | null;
+  onReport?: () => void;
   view: View;
   sproutCount: number;
   nudgeCount: number;
@@ -58,24 +63,24 @@ export const ONE_ON_ONE_BED = "one-on-ones";
 const NAV = {
   today: { icon: "☀️", label: "Today" },
   inbox: { icon: "📬", label: "From the Gardener" },
-  review: { icon: "🔦", label: "Review" },
-  thorns: { icon: "🌵", label: "Thorns" },
+  review: { icon: "🔦", label: "Review", plain: "went quiet" },
+  thorns: { icon: "🌵", label: "Friction" },
   workflows: { icon: "🧰", label: "Workflows" },
-  practice: { icon: "🪴", label: "Cuttings" },
-  garden: { icon: "🌻", label: "Garden" },
+  practice: { icon: "🪴", label: "Kept", plain: "to keep" },
+  garden: { icon: "🌻", label: "Garden", plain: "a map" },
   insights: { icon: "📊", label: "Insights" },
   ask: { icon: "🌿", label: "Ask" },
   scratchpad: { icon: "📝", label: "Scratchpad" },
-  vines: { icon: "🪢", label: "Vines" },
+  vines: { icon: "🪢", label: "Links" },
   ideas: { icon: "💡", label: "Ideas" },
   talking: { icon: "🗣", label: "Talking points" },
-  farmers: { icon: "🧑‍🌾", label: "Farmers" },
-  themes: { icon: "🏷️", label: "Themes" },
-  sprouts: { icon: "🌱", label: "Sprouts" },
-} as const;
+  farmers: { icon: "🧑‍🌾", label: "People" },
+  themes: { icon: "🏷️", label: "Tags" },
+  sprouts: { icon: "🌱", label: "To-dos" },
+} satisfies Record<string, { icon: string; label: string; plain?: string }>;
 type NavKey = keyof typeof NAV;
-const WORK: NavKey[] = ["today", "inbox", "review", "thorns", "practice", "garden"];
-const MORE: NavKey[] = ["ask", "ideas", "talking", "vines", "insights", "farmers", "themes", "sprouts"];
+const WORK: NavKey[] = ["today", "sprouts", "inbox", "ask", "talking", "farmers"];
+const MORE: NavKey[] = ["garden", "review", "thorns", "ideas", "practice", "insights", "vines", "themes"];
 
 function readUses(): Record<string, number> {
   try {
@@ -110,6 +115,9 @@ export const MOD = isMac ? "⌘" : "Ctrl+";
 
 export function Sidebar({
   tree,
+  attention,
+  report,
+  onReport,
   view,
   sproutCount,
   nudgeCount,
@@ -125,27 +133,27 @@ export function Sidebar({
   inboxCount = 0,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [closed, setClosed] = useState<Record<string, boolean>>(() => JSON.parse(localStorage.getItem("bloom-nav-closed") ?? "{}"));
+  const [closed, setClosed] = useState<Record<string, boolean>>(() => ({ more: true, ...JSON.parse(localStorage.getItem("bloom-nav-closed") ?? "{}") }));
   const toggle = (id: string) =>
     setClosed((c) => {
       const next = { ...c, [id]: !c[id] };
       localStorage.setItem("bloom-nav-closed", JSON.stringify(next));
       return next;
     });
-  // Most-used first, decided once per launch so rows don't jump while you click.
+  // The main list stays put, so your hand learns it. More views puts the ones you use first.
   const [uses] = useState(readUses);
   const ordered = (keys: NavKey[]) => [...keys].sort((a, b) => (uses[b] ?? 0) - (uses[a] ?? 0) || keys.indexOf(a) - keys.indexOf(b));
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(view);
   const counts: Partial<Record<NavKey, { n: number; tone?: string; title?: string }>> = {
-    garden: { n: nudgeCount, tone: "attention", title: `${nudgeCount} plants need tending` },
+    garden: { n: nudgeCount, tone: "attention", title: `${nudgeCount} notes need a look` },
     review: { n: threadCount, tone: "warn" },
-    inbox: { n: inboxCount, tone: "attention", title: `${inboxCount} suggestions waiting for a yes or no` },
+    inbox: { n: inboxCount, title: `${inboxCount} suggestions waiting for a yes or no` },
     thorns: { n: thornCount, tone: "warn" },
     practice: { n: practiceCount, tone: "attention", title: `${practiceCount} to review` },
     sprouts: { n: sproutCount },
   };
   const render = (key: NavKey) => {
-    const item = NAV[key];
+    const item: { icon: string; label: string; plain?: string } = NAV[key];
     const c = counts[key];
     return (
       <button
@@ -159,12 +167,23 @@ export function Sidebar({
       >
         <span>
           {item.icon} {item.label}
+          {item.plain && <span className="nav-plain"> {item.plain}</span>}
         </span>
         {c && c.n > 0 && <span className={`count ${c.tone ?? ""}`}>{c.n}</span>}
       </button>
     );
   };
   const seedActive = (id: string) => view.kind === "seed" && view.id === id;
+
+  // What you're on leads; what you set aside or let go quiet folds away.
+  const leading = attention ? workingOn(attention) : [];
+  const loose = (attention?.warm ?? []).slice(0, 4);
+  const aside = (standing: "later" | "quiet") => (attention?.topics ?? []).filter((t) => t.standing === standing);
+  const elsewhere = new Set([...leading, ...aside("later"), ...aside("quiet")].map((t) => t.key));
+  const plots = (tree?.plots ?? [])
+    .filter((p) => p.slug !== ONE_ON_ONE_PLOT)
+    .map((p) => ({ ...p, beds: p.beds.filter((b) => !elsewhere.has(`${p.slug}/${b.slug}`)) }))
+    .filter((p) => p.beds.length > 0);
 
   // 1:1s have one bed of their own, shown apart from your fields.
   const oneOnOnes = tree?.plots.find((p) => p.slug === ONE_ON_ONE_PLOT)?.beds.find((b) => b.slug === ONE_ON_ONE_BED);
@@ -181,7 +200,7 @@ export function Sidebar({
       </div>
 
       <button className="new-seed" onClick={onNewSeed}>
-        <span>＋ New seed</span>
+        <span>＋ New note</span>
         <kbd>{MOD}N</kbd>
       </button>
       {onSwitch && (
@@ -191,28 +210,33 @@ export function Sidebar({
         </button>
       )}
       <button className="nav-row" onClick={onForage}>
-        <span>🔍 Forage</span>
+        <span>🔍 Search</span>
         <kbd>{MOD}⇧F</kbd>
       </button>
 
       <div className="nav-scroll">
         <NavSection id="work" title="Your work" collapsed={closed.work} onToggle={toggle}>
-          {ordered(WORK).map(render)}
+          {WORK.map(render)}
         </NavSection>
+
+        {(leading.length > 0 || loose.length > 0) && (
+          <NavSection id="focus" title="Working on" collapsed={closed.focus} onToggle={toggle}>
+            {leading.map((t) => (
+              <TopicRow key={t.key} topic={t} view={view} onNavigate={onNavigate} lead />
+            ))}
+            {loose.map((n) => (
+              <button key={n.id} className={`nav-row seed-row ${seedActive(n.id) ? "active" : ""}`} onClick={() => onNavigate({ kind: "seed", id: n.id })}>
+                <span className="ellipsis">{n.title || "Untitled"}</span>
+              </button>
+            ))}
+          </NavSection>
+        )}
 
         <NavSection id="notes" title="Notes" collapsed={closed.notes} onToggle={toggle}>
           {render("scratchpad")}
           {drafts.length > 0 && (
             <Section title="Drafts" hint="Not saved yet: the Gardener leaves them alone" seeds={drafts} onTitle={() => onNavigate({ kind: "seed", id: drafts[0].id })} seedActive={seedActive} onSeed={(id) => onNavigate({ kind: "seed", id })} />
           )}
-          <Section
-            title="Seedbed"
-            hint="Not sorted yet"
-            seeds={(tree?.seedbed ?? []).filter((s) => !s.markers.includes("draft"))}
-            onTitle={() => onNavigate({ kind: "list", which: "seedbed" })}
-            seedActive={seedActive}
-            onSeed={(id) => onNavigate({ kind: "seed", id })}
-          />
           {oneOnOnes && (
             <button
               className={`nav-row bed-row one-on-ones-row ${active({ kind: "bed", plot: ONE_ON_ONE_PLOT, bed: ONE_ON_ONE_BED }) ? "active" : ""}`}
@@ -223,7 +247,7 @@ export function Sidebar({
               <span className="count">{oneOnOnes.seeds.length}</span>
             </button>
           )}
-          {(tree?.plots ?? []).filter((p) => p.slug !== ONE_ON_ONE_PLOT).map((plot) => (
+          {plots.map((plot) => (
             <div className="plot" key={plot.slug}>
               <div className={`plot-head ${active({ kind: "field", plot: plot.slug }) ? "active" : ""}`}>
                 <button
@@ -252,9 +276,19 @@ export function Sidebar({
                 ))}
             </div>
           ))}
+          <Section
+            title="Unsorted"
+            hint="Not sorted yet"
+            seeds={(tree?.seedbed ?? []).filter((s) => !s.markers.includes("draft"))}
+            onTitle={() => onNavigate({ kind: "list", which: "seedbed" })}
+            seedActive={seedActive}
+            onSeed={(id) => onNavigate({ kind: "seed", id })}
+          />
+          <Folded title="Not now" hint="Topics you set aside" id="later" topics={aside("later")} view={view} onNavigate={onNavigate} />
+          <Folded title="Went quiet" hint="Untouched for three weeks or more" id="quiet" topics={aside("quiet")} view={view} onNavigate={onNavigate} />
         </NavSection>
 
-        <NavSection id="more" title="Insights & people" collapsed={closed.more} onToggle={toggle}>
+        <NavSection id="more" title="More views" collapsed={closed.more} onToggle={toggle}>
           {ordered(MORE).map(render)}
         </NavSection>
       </div>
@@ -275,24 +309,30 @@ export function Sidebar({
             <span className="count attention">review</span>
           </button>
         )}
+        {report && (
+          <button className={`nav-row organize-row ${report.state === "ready" ? "ready" : ""}`} disabled={report.state === "writing"} onClick={onReport}>
+            <span className="ellipsis">{report.state === "writing" ? `Writing: ${report.title}…` : report.title}</span>
+            {report.state === "ready" && <span className="count attention">read</span>}
+          </button>
+        )}
         <button
           className={`nav-row ${active({ kind: "workflows" }) ? "active" : ""}`}
           title="Reports the Gardener writes from your notes: write one, set them to run on their own, read past ones"
           onClick={() => onNavigate({ kind: "workflows" })}
         >
-          <span>🧺 Harvests</span>
+          <span>🧺 Reports</span>
           <span className="count">{tree?.harvests.length ?? 0}</span>
         </button>
         <button className="nav-row" onClick={() => onNavigate({ kind: "list", which: "compost" })}>
-          <span>🍂 Compost</span>
+          <span>🍂 Archive</span>
           <span className="count">{tree?.compost.length ?? 0}</span>
         </button>
         <button className="nav-row" onClick={onAlmanac}>
-          <span>📖 Almanac</span>
+          <span>📖 Settings</span>
           <kbd>{MOD},</kbd>
         </button>
         <button className={`nav-row ${active({ kind: "guide" }) ? "active" : ""}`} onClick={() => onNavigate({ kind: "guide" })} title="What everything is, and how a note grows">
-          <span>💡 Field Guide</span>
+          <span>💡 Help</span>
         </button>
       </div>
     </nav>
@@ -312,15 +352,56 @@ function Section(props: {
       <button className="plot-title" onClick={props.onTitle} title={props.hint}>
         {props.title} <span className="muted">· {props.seeds.length}</span>
       </button>
-      {props.seeds.slice(0, 12).map((s) => (
+      {props.seeds.slice(0, 4).map((s) => (
         <button
           key={s.id}
           className={`nav-row seed-row ${props.seedActive(s.id) ? "active" : ""}`}
           onClick={() => props.onSeed(s.id)}
         >
-          <span className="ellipsis">{s.title || "Untitled seed"}</span>
+          <span className="ellipsis">{s.title || "Untitled"}</span>
         </button>
       ))}
+      {props.seeds.length > 4 && (
+        <button className="nav-row seed-row muted" onClick={props.onTitle}>
+          <span>{props.seeds.length - 4} more</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TopicRow({ topic, view, onNavigate, lead }: { topic: TopicLook; view: View; onNavigate: (v: View) => void; lead?: boolean }) {
+  const [plot, bed] = topic.key.split("/");
+  const on = view.kind === "bed" && view.plot === plot && view.bed === bed;
+  return (
+    <button className={`nav-row bed-row ${lead ? "lead" : ""} ${on ? "active" : ""}`} title={lead ? (topic.standing === "focus" ? "In focus" : "You keep coming back to this") : `Last touched ${daysAgo(topic.days_quiet)}`} onClick={() => onNavigate({ kind: "bed", plot, bed })}>
+      <span className="ellipsis">
+        {topic.standing === "focus" && "🎯 "}
+        {topic.title}
+      </span>
+      {topic.open > 0 && <span className="count">{topic.open}</span>}
+    </button>
+  );
+}
+
+/** Topics out of the way, one click from coming back. */
+function Folded({ id, title, hint, topics, view, onNavigate }: { id: string; title: string; hint: string; topics: TopicLook[]; view: View; onNavigate: (v: View) => void }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(`bloom-fold-${id}`) === "1");
+  if (!topics.length) return null;
+  return (
+    <div className="plot folded">
+      <button
+        className="plot-title"
+        title={hint}
+        aria-expanded={open}
+        onClick={() => {
+          localStorage.setItem(`bloom-fold-${id}`, open ? "" : "1");
+          setOpen(!open);
+        }}
+      >
+        {open ? "▾" : "▸"} {title} <span className="muted">· {topics.length}</span>
+      </button>
+      {open && topics.map((t) => <TopicRow key={t.key} topic={t} view={view} onNavigate={onNavigate} />)}
     </div>
   );
 }

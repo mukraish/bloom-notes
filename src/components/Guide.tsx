@@ -50,12 +50,12 @@ function Body({ text, go }: { text: string; go: (id: string) => void }) {
 }
 
 const PATH = [
-  { icon: "✍️", label: "Write", hint: "a seed or the Scratchpad" },
-  { icon: "🌰", label: "Seedbed", hint: "waits to be sorted" },
-  { icon: "🛏️", label: "Bed", hint: "named, tagged, filed" },
-  { icon: "🌱", label: "Sprouts", hint: "to-dos grow" },
+  { icon: "✍️", label: "Write", hint: "a note or the Scratchpad" },
+  { icon: "🌰", label: "Unsorted", hint: "waits to be sorted" },
+  { icon: "🛏️", label: "Topic", hint: "named, tagged, filed" },
+  { icon: "🌱", label: "To-dos", hint: "to-dos grow" },
   { icon: "🌸", label: "Bloom", hint: "to-dos done" },
-  { icon: "🧺", label: "Harvest or rest", hint: "report, mulch, compost" },
+  { icon: "🧺", label: "Report or rest", hint: "report, rest, archive" },
 ];
 
 function Path({ go }: { go: (id: string) => void }) {
@@ -92,8 +92,8 @@ export function GuideView({ topic, onTopic, onDone }: { topic?: string; onTopic:
   return (
     <div className="page guide">
       <aside className="guide-nav">
-        <h2>📖 Field Guide</h2>
-        <input className="guide-search" placeholder="Search: bed, cutting, compost…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={!firstTime} />
+        <h2>📖 Help</h2>
+        <input className="guide-search" placeholder="Search help: topic, encrypt, archive…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={!firstTime} />
         <ul>
           {list.map((x) => (
             <li key={x.id}>
@@ -143,7 +143,7 @@ export function GuideView({ topic, onTopic, onDone }: { topic?: string; onTopic:
         </div>
         {firstTime && t.id === "welcome" && (
           <p className="muted small-text guide-later">
-            You can come back any time: <strong>Help → Bloom Field Guide</strong>, or search for a topic in the Help menu or with ⌘O.{" "}
+            You can come back any time: <strong>Help → Bloom Help</strong>, or search for a topic in the Help menu or with ⌘O.{" "}
             <button className="link-button" onClick={onDone}>
               Skip for now
             </button>
