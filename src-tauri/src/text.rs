@@ -328,6 +328,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hashes_stay_the_same_across_library_updates() {
+        // SHA-256 of "abc": stored hashes and locked file names depend on it.
+        assert_eq!(content_hash("abc"), "ba7816bf8f01cfea414140de");
+    }
+
+    #[test]
     fn weekdays_get_their_dates() {
         let on = "2026-12-19T12:00:00-08:00";
         assert_eq!(with_dates("I owe Marta a summary by Friday. Hugo by Tuesday", on), "I owe Marta a summary by Friday (Dec 25). Hugo by Tuesday (Dec 22)");

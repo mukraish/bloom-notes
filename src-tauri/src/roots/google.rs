@@ -6,7 +6,7 @@ use crate::model::{CalendarEvent, Person};
 use crate::secrets;
 use base64::Engine;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use rand::Rng;
+use rand::RngExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
