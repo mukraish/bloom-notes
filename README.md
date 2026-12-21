@@ -37,8 +37,9 @@ ollama pull nomic-embed-text
 Bloom also works with no AI: you can write, search and track to-dos, and add
 one later.
 
-Runs on Apple Silicon and Intel Macs with macOS 12 or later. Transcribing
-meetings on your Mac needs macOS 26. The
+Runs on Macs with Apple Silicon (M1 or later) and macOS 12 or later. On an
+Intel Mac, use [0.1.2](https://github.com/mukraish/bloom-notes/releases/tag/v0.1.2),
+the last version for Intel. Transcribing meetings on your Mac needs macOS 26. The
 [setup guide](docs/setup.md) has the details, how to build it yourself, and how
 to connect GitHub, Google Calendar, Jira and Confluence.
 
