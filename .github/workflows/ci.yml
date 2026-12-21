@@ -1,11 +1,10 @@
 name: Checks
 
-# Every pull request, every merge to main, and before every release.
+# Every pull request and every merge to main. A release checks that these passed.
 on:
   pull_request:
   push:
     branches: [main]
-  workflow_call:
 
 permissions:
   contents: read
@@ -37,8 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -50,6 +47,25 @@ jobs:
       - run: mkdir -p dist && touch dist/index.html
       - run: cargo test --locked
         working-directory: src-tauri
+
+  # Beside the tests rather than after them.
+  lint:
+    name: Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install Tauri's Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libdbus-1-dev
+      - run: mkdir -p dist && touch dist/index.html
       # Likely bugs fail it; matters of style are only shown.
       - run: cargo clippy --locked --all-targets
         working-directory: src-tauri
@@ -97,7 +113,7 @@ jobs:
   all:
     name: All checks
     if: always()
-    needs: [web, backend, changes, mac]
+    needs: [web, backend, lint, changes, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

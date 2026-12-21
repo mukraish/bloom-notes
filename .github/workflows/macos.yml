@@ -21,15 +21,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
   build:
-    needs: checks
     # The meeting listener needs the macOS 26 SDK to compile.
     runs-on: macos-26
     timeout-minutes: 60
     steps:
+      # The checks already ran on this commit when it reached main: rather than
+      # run them again, make sure they passed.
+      - name: Make sure the checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=All%20checks" \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          if [ "$result" != "success" ]; then
+            echo "::error::The checks on $GITHUB_SHA are '$result', not passed. Release a commit on main whose checks passed."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - name: Work out the version
@@ -49,7 +58,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -68,25 +77,85 @@ jobs:
       - name: Check for signing
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
           if [ -z "$APPLE_CERTIFICATE" ]; then
             echo "SIGNED=" >> "$GITHUB_ENV"
             echo "::notice::No APPLE_CERTIFICATE secret: building unsigned."
-          elif [ -z "$APPLE_ID" ] && [ -z "$APPLE_API_KEY" ]; then
+            exit 0
+          fi
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::error::APPLE_CERTIFICATE is set but APPLE_SIGNING_IDENTITY isn't. Add it: the 'Developer ID Application: ...' name of the certificate."
+            exit 1
+          fi
+          if [ -z "$APPLE_ID" ] && [ -z "$APPLE_API_KEY" ]; then
             echo "::error::APPLE_CERTIFICATE is set, but nothing to notarize with. Add APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID, or APPLE_API_ISSUER, APPLE_API_KEY and APPLE_API_PRIVATE_KEY."
             exit 1
-          else
-            echo "SIGNED=1" >> "$GITHUB_ENV"
           fi
+          # The certificate carries the developer's name. GitHub hides secrets
+          # in the logs, but not the name alone, and this repository's logs are
+          # public: hide it from here on in this job too.
+          name=${APPLE_SIGNING_IDENTITY#*: }
+          name=${name% (*}
+          [ -n "$name" ] && echo "::add-mask::$name"
+          echo "SIGNED=1" >> "$GITHUB_ENV"
 
-      # One app for both Apple Silicon and Intel Macs.
-      - name: Build the app
+      # Into a keychain of its own, gone when the job ends.
+      - name: Load the certificate
+        if: env.SIGNED
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign > /dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      # Apple Silicon only: 0.1.2 was the last version for Intel Macs.
+      # Tauri builds and signs; the steps after it make sure of the hardened
+      # runtime, which notarizing needs, then notarize and make the DMG.
+      - name: Build the app
+        env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          [ -n "$SIGNED" ] || unset APPLE_SIGNING_IDENTITY
+          current=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ -n "$SIGNED" ]; then bundles=app; else bundles=dmg; fi
+          npm run tauri build -- --target aarch64-apple-darwin --bundles "$bundles" --config "{\"version\":\"${VERSION:-$current}\"}"
+
+      - name: Sign with the hardened runtime
+        if: env.SIGNED
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Bloom Notes.app"
+          # The programs inside first, then the app around them.
+          for item in "$app/Contents/MacOS/bloom-listen" "$app/Contents/MacOS/bloom-notes" "$app"; do
+            codesign --force --timestamp --options runtime --entitlements src-tauri/Entitlements.plist \
+              --keychain "$KEYCHAIN" -s "$APPLE_SIGNING_IDENTITY" "$item"
+          done
+          codesign --verify --deep --strict "$app"
+          for item in "$app/Contents/MacOS/bloom-listen" "$app/Contents/MacOS/bloom-notes" "$app"; do
+            if ! codesign -dv "$item" 2>&1 | grep -q 'flags=.*runtime'; then
+              echo "::error::$(basename "$item") isn't signed with the hardened runtime: Apple would turn it down."
+              exit 1
+            fi
+          done
+
+      - name: Notarize
+        if: env.SIGNED
+        env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -94,22 +163,48 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: |
-          # Empty ones would read as set.
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY; do
-            [ -n "${!name}" ] || unset "$name"
-          done
-          if [ -n "$APPLE_API_PRIVATE_KEY" ]; then
-            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
-            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Bloom Notes.app"
+          zip="$RUNNER_TEMP/Bloom Notes.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          if [ -n "$APPLE_API_KEY" ]; then
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+            who=(--key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+          else
+            who=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
           fi
-          unset APPLE_API_PRIVATE_KEY
+          set +e
+          out=$(xcrun notarytool submit "$zip" "${who[@]}" --wait --timeout 30m --output-format json)
+          set -e
+          echo "$out"
+          id=$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).id||"")}catch{}})')
+          if ! printf '%s' "$out" | grep -q '"status" *: *"Accepted"'; then
+            # Apple's reasons: the files and what's wrong with each.
+            [ -n "$id" ] && xcrun notarytool log "$id" "${who[@]}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{for(const i of JSON.parse(s).issues||[])console.log(`::error::${i.path}: ${i.message}`)}catch{console.log(s)}})'
+            rm -f "$RUNNER_TEMP/AuthKey.p8"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$zip"
+          xcrun stapler staple "$app"
+
+      - name: Make the DMG
+        if: env.SIGNED
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Bloom Notes.app"
+          dir=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+          stage="$RUNNER_TEMP/dmg"
+          rm -rf "$dir" "$stage" && mkdir -p "$dir" "$stage"
+          ditto "$app" "$stage/Bloom Notes.app"
+          ln -s /Applications "$stage/Applications"
           current=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          npm run tauri build -- --target universal-apple-darwin --bundles dmg --config "{\"version\":\"${VERSION:-$current}\"}"
-          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          dmg="$dir/Bloom Notes_${VERSION:-$current}_aarch64.dmg"
+          hdiutil create -volname "Bloom Notes" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+          codesign --timestamp --keychain "$KEYCHAIN" -s "$APPLE_SIGNING_IDENTITY" "$dmg"
 
       - name: Check the DMG
         run: |
-          dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          dmg=$(ls src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
           hdiutil verify "$dmg"
           mount=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
@@ -118,10 +213,11 @@ jobs:
             # Signed with a Developer ID, notarized, and the ticket stapled: opens without a warning.
             codesign -dv "$mount/Bloom Notes.app" 2>&1 | grep -q "Authority=Developer ID Application"
             xcrun stapler validate "$mount/Bloom Notes.app"
-            spctl --assess --type execute -vv "$mount/Bloom Notes.app"
+            spctl --assess --type execute "$mount/Bloom Notes.app"
+            codesign -dv "$mount/Bloom Notes.app/Contents/MacOS/bloom-listen" 2>&1 | grep -q "flags=.*runtime"
           fi
           for program in bloom-notes bloom-listen; do
-            lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64 x86_64
+            lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64
           done
           hdiutil detach "$mount"
           mkdir -p out
@@ -154,7 +250,7 @@ jobs:
           NOTES
           fi
           cat >> notes.md <<'NOTES'
-          Runs on Apple Silicon and Intel Macs, macOS 12 or later. Transcribing meetings on your Mac needs macOS 26. The Gardener uses [Ollama](https://ollama.com), or a service you choose: see [Setting up Bloom Notes](https://github.com/mukraish/bloom-notes/blob/main/docs/setup.md).
+          Runs on Macs with Apple Silicon (M1 or later), macOS 12 or later. On an Intel Mac, stay on [0.1.2](https://github.com/mukraish/bloom-notes/releases/tag/v0.1.2), the last version for Intel. Transcribing meetings on your Mac needs macOS 26. The Gardener uses [Ollama](https://ollama.com), or a service you choose: see [Setting up Bloom Notes](https://github.com/mukraish/bloom-notes/blob/main/docs/setup.md).
 
           NOTES
           # Running it again for the same version replaces the file.
