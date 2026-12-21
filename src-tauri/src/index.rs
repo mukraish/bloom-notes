@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::model::{DayActivity, Person, SearchHit, Seed, Sprout, Usage, Vine};
 use crate::text;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub struct Index {
@@ -451,6 +452,54 @@ impl Index {
             }
         }
         Ok(out)
+    }
+
+    // ------------------------------------------------------------ choices
+
+    /// What you decided that isn't in a note, by kind and key (see `choices`).
+    pub fn choices(&self) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>> {
+        use serde_json::json;
+        let mut out: BTreeMap<String, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
+        let mut take = |kind: &str, sql: &str, row: &dyn Fn(&rusqlite::Row) -> rusqlite::Result<(String, serde_json::Value)>| -> Result<()> {
+            let mut stmt = self.db.prepare(sql)?;
+            let rows = stmt.query_map([], |r| row(r))?;
+            out.insert(kind.to_string(), rows.flatten().collect());
+            Ok(())
+        };
+        take("dismissed", "SELECT key, at FROM dismissed", &|r| Ok((r.get(0)?, json!(r.get::<_, String>(1)?))))?;
+        take("snoozes", "SELECT id, until FROM snoozes", &|r| Ok((r.get(0)?, json!(r.get::<_, String>(1)?))))?;
+        take("reviews", "SELECT key, status, until FROM reviews", &|r| Ok((r.get(0)?, json!([r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?]))))?;
+        take("practice", "SELECT key, due, interval, streak, last, retired FROM practice", &|r| {
+            Ok((r.get(0)?, json!([r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, i64>(5)? != 0])))
+        })?;
+        // One that's over is nothing to pass on.
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Some(t) = out.get_mut("snoozes") {
+            t.retain(|_, v| v.as_str().is_some_and(|u| u > now.as_str()));
+        }
+        Ok(out)
+    }
+
+    /// Sets one choice from another Mac, or takes it away (`None`). Kinds this
+    /// version doesn't know are left alone.
+    pub fn set_choice(&self, kind: &str, key: &str, v: Option<&serde_json::Value>) -> Result<()> {
+        let s = |i: usize| v.and_then(|v| v.get(i)).and_then(|x| x.as_str()).map(str::to_string);
+        let n = |i: usize| v.and_then(|v| v.get(i)).and_then(|x| x.as_i64()).unwrap_or(0);
+        match (kind, v) {
+            ("dismissed", None) => self.db.execute("DELETE FROM dismissed WHERE key = ?1", [key])?,
+            ("dismissed", Some(v)) => self.db.execute("INSERT OR REPLACE INTO dismissed (key, at) VALUES (?1, ?2)", params![key, v.as_str().unwrap_or_default()])?,
+            ("snoozes", None) => self.db.execute("DELETE FROM snoozes WHERE id = ?1", [key])?,
+            ("snoozes", Some(v)) => self.db.execute("INSERT OR REPLACE INTO snoozes (id, until) VALUES (?1, ?2)", params![key, v.as_str().unwrap_or_default()])?,
+            ("reviews", None) => self.db.execute("DELETE FROM reviews WHERE key = ?1", [key])?,
+            ("reviews", Some(_)) => self.db.execute("INSERT OR REPLACE INTO reviews (key, status, until) VALUES (?1, ?2, ?3)", params![key, s(0).unwrap_or_default(), s(1)])?,
+            ("practice", None) => self.db.execute("DELETE FROM practice WHERE key = ?1", [key])?,
+            ("practice", Some(v)) => self.db.execute(
+                "INSERT OR REPLACE INTO practice (key, due, interval, streak, last, retired) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![key, s(0).unwrap_or_default(), n(1), n(2), s(3), v.get(4).and_then(|x| x.as_bool()).unwrap_or(false) as i64],
+            )?,
+            _ => 0,
+        };
+        Ok(())
     }
 
     // ------------------------------------------------------------ practice

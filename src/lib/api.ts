@@ -98,6 +98,9 @@ export function withSoil(seed: Seed): Seed {
     soil: { event: soil.event ?? null, jira: soil.jira ?? [], confluence: soil.confluence ?? [], people: soil.people ?? [] },
   };
 }
+/** How the backend says a note is shut until Touch ID (see lock.rs). */
+export const LOCKED = "🔒 Locked";
+
 const seedCall = (cmd: string, args: Record<string, unknown>) => call<Seed>(cmd, args).then(withSoil);
 
 export const api = {
@@ -108,6 +111,17 @@ export const api = {
   // Garden
   gardenTree: () => call<GardenTree>("garden_tree"),
   loadSeed: (id: string) => seedCall("load_seed", { id }),
+  /** Opens a note, asking for Touch ID first when it's locked. Rejects if you don't unlock. */
+  openSeed: async (id: string) => {
+    try {
+      return await seedCall("load_seed", { id });
+    } catch (e) {
+      if (!String(e).includes(LOCKED)) throw e;
+      if (!(await call<boolean>("unlock_private"))) throw new Error("It stays locked.");
+      return seedCall("load_seed", { id });
+    }
+  },
+  lockPrivate: () => call<void>("lock_private"),
   /** A new seed, planted in the given meeting's soil, or the current one if attachContext. */
   createSeed: (attachContext: boolean, event: CalendarEvent | null = null, bed: BedRef | null = null) =>
     seedCall("create_seed", { attachContext, event, bed }),
@@ -286,6 +300,7 @@ export const api = {
   checkOllama: () => call<OllamaCheck>("check_ollama"),
   syncNow: () => call<string>("sync_now"),
   backupPrivacy: () => call<BackupPrivacy>("backup_privacy"),
+  gardenEmpty: () => call<boolean>("garden_empty"),
   checkUpdates: () => call<{ version: string; url: string } | null>("check_updates"),
   newBackupKey: () => call<string>("new_backup_key"),
   keepBackupKey: (key: string) => call<void>("keep_backup_key", { key }),

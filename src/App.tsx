@@ -8,7 +8,7 @@ import { HoverCards } from "./components/HoverCards";
 import { AskView } from "./components/Converse";
 import { FromGardener } from "./components/FromGardener";
 import { applyTheme } from "./lib/theme";
-import { SETUP_DONE_KEY, Setup } from "./components/Setup";
+import { SETUP_DONE_KEY, SETUP_EMPTY_KEY, Setup } from "./components/Setup";
 import { FarmersView, FarmerView, ThemesView, ThemeView } from "./components/Farmers";
 import { api, onBackendEvent } from "./lib/api";
 import type { Attention,
@@ -70,6 +70,20 @@ export default function App() {
   const [almanacOpen, setAlmanacOpen] = useState(false);
   // First run (or Help → Set up Bloom…): a few skippable questions.
   const [setupOpen, setSetupOpen] = useState(() => !localStorage.getItem(SETUP_DONE_KEY) && !new URLSearchParams(window.location.search).get("view"));
+  // Starting over with an empty garden: setup again, once, the way it opened the first time.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("view")) return;
+    api
+      .gardenEmpty()
+      .then((empty) => {
+        if (!empty) localStorage.removeItem(SETUP_EMPTY_KEY);
+        else if (!localStorage.getItem(SETUP_EMPTY_KEY)) {
+          localStorage.setItem(SETUP_EMPTY_KEY, new Date().toISOString());
+          setSetupOpen(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [toast, setToast] = useState("");
   const [threadCount, setThreadCount] = useState(0);
   const [inboxCount, setInboxCount] = useState(0);
@@ -127,9 +141,9 @@ export default function App() {
   const open = useCallback(async (next: View) => {
     if (next.kind === "seed") {
       try {
-        setSeed(await api.loadSeed(next.id));
+        setSeed(await api.openSeed(next.id));
       } catch (e) {
-        notify(`Couldn't open that note: ${e}`);
+        notify(String(e).includes("stays locked") ? "🔒 It stays locked." : `Couldn't open that note: ${e}`);
         return;
       }
     }
@@ -163,7 +177,7 @@ export default function App() {
       from.current = from.current.slice(0, -1);
       if (target.kind === "seed") {
         // a note deleted since is skipped
-        const s = await api.loadSeed(target.id).catch(() => null);
+        const s = await api.openSeed(target.id).catch(() => null);
         if (!s) continue;
         setSeed(s);
       }
@@ -444,6 +458,7 @@ export default function App() {
     { id: "wrapup", label: "Wrap up my day (what you did, tomorrow's focus)", icon: "🌇", run: go("wrapup") },
     { id: "tendall", label: "Tidy the whole garden now", icon: "🧑‍🌾", run: () => void api.tendNow(null).then(() => notify("Tidying the whole garden…")).catch((e) => notify(`Tidying failed: ${e}`)) },
     { id: "guide", label: "Open Help (what everything is)", icon: "❔", run: () => open({ kind: "guide" }) },
+    { id: "lock", label: "Lock private notes and 1:1s now", icon: "🔒", run: () => void api.lockPrivate().then(() => notify("🔒 Locked")) },
     { id: "setup", label: "Set up Bloom (connect Calendar, Jira, GitHub; choose how to organize)", icon: "🌱", run: () => setSetupOpen(true) },
     { id: "garden", label: "Go to the Garden", icon: "🌻", run: go("garden") },
     { id: "scratchpad", label: "Go to the Scratchpad", icon: "📝", run: go("scratchpad") },

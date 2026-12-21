@@ -44,6 +44,12 @@ pub struct Almanac {
     pub models: TaskModels,
     /// Ask may add what the model knows in general, marked, where the notes say nothing.
     pub ask_general: bool,
+    /// An AI that isn't on this Mac (online, or another computer's Ollama) may
+    /// read your 1:1s. Private notes and ones that plainly hold someone's pay,
+    /// a password and the like never go.
+    pub online_one_on_ones: bool,
+    /// Touch ID (or the Mac's password) before a private note or a 1:1 opens.
+    pub lock_private: bool,
     pub tend_every_minutes: u64,
     pub auto_tend: bool,
     pub github_remote: String,
@@ -189,13 +195,12 @@ impl Almanac {
     }
 
     /// Whether the Gardener's words leave this Mac. A server on this Mac
-    /// (LM Studio) doesn't count.
+    /// (Ollama, LM Studio) doesn't count; one on another computer does.
     pub fn online(&self) -> bool {
-        let here = |u: &str| ["://localhost", "://127.0.0.1", "://[::1]"].iter().any(|h| u.contains(&format!("{h}:")) || u.contains(&format!("{h}/")) || u.ends_with(h));
         match self.provider.as_str() {
             "anthropic" | "openai" => true,
-            "compatible" => !here(&self.cloud.compatible_url),
-            _ => false,
+            "compatible" => !on_this_mac(&self.cloud.compatible_url),
+            _ => !on_this_mac(&self.ollama_url),
         }
     }
 
@@ -247,6 +252,8 @@ impl Default for Almanac {
             github_remote: String::new(),
             encrypt_private: true,
             ask_general: true,
+            online_one_on_ones: false,
+            lock_private: false,
             check_updates: true,
             sync_every_minutes: 30,
             auto_sync: true,
@@ -339,9 +346,31 @@ pub fn data_dir() -> PathBuf {
     app_dir(dirs::data_dir())
 }
 
+/// An address on this Mac: localhost, by name or number.
+pub fn on_this_mac(url: &str) -> bool {
+    url::Url::parse(url.trim()).ok().and_then(|u| u.host().map(|h| h.to_owned())).is_some_and(|h| match h {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(a) => a.is_loopback(),
+        url::Host::Ipv6(a) => a.is_loopback(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_mac_is_here() {
+        for u in ["http://localhost:11434", "http://127.0.0.1:1234/v1", "http://[::1]:11434", "HTTP://LOCALHOST:11434/"] {
+            assert!(on_this_mac(u), "{u}");
+        }
+        for u in ["http://192.168.1.20:11434", "http://localhost.evil.com:11434", "http://127.0.0.1:80@evil.com/", "https://gpu.example.com", "nonsense"] {
+            assert!(!on_this_mac(u), "{u}");
+        }
+        let a = Almanac { ollama_url: "http://studio.local:11434".into(), ..Default::default() };
+        assert!(a.online(), "another computer's Ollama isn't this Mac");
+        assert!(!Almanac::default().online());
+    }
 
     #[test]
     fn a_new_backup_starts_locked_and_a_running_one_is_left_alone() {

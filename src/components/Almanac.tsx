@@ -199,6 +199,11 @@ export function Almanac({
             <h3>Updates</h3>
             {check("check_updates", "Tell me when a new version of Bloom is out")}
             <small className="muted">Bloom asks GitHub for its latest release when it opens and twice a day after, and shows a note in the bottom corner. Nothing about you or your notes is sent.</small>
+            <h3>Privacy on this Mac</h3>
+            {check("lock_private", "Ask for Touch ID before a private note or a 1:1 opens")}
+            <small className="muted">
+              Or your Mac's password, on a Mac without Touch ID. Once you've unlocked, they stay open until 5 minutes after you last opened one, and search shows only their titles while they're locked. To lock them sooner, use "Lock private notes and 1:1s now" in the command menu (⌘P).
+            </small>
             <h3>Appearance</h3>
             <div className="segmented theme-pick" role="radiogroup" aria-label="Appearance">
               {(
@@ -260,6 +265,10 @@ export function Almanac({
               </select>
               <small className="muted">General knowledge comes from the AI model, not the internet, so prices and facts can be dated or wrong.</small>
             </label>
+            {check("online_one_on_ones", "Let an AI that isn't on this Mac read my 1:1s")}
+            <small className="muted">
+              Covers an online AI, an Ollama on another computer, and assistants connected to Bloom. Private notes, and ones that plainly hold someone's pay, a password or the like, never go to them.
+            </small>
             <ListenSettings form={form} set={set} secrets={secrets} setSecret={(name, value) => setSecrets((s) => ({ ...s, [name]: value }))} />
             <p className="muted small-text">
               How often the Gardener tidies, and everything else it does on its own:{" "}

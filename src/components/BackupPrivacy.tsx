@@ -5,6 +5,9 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { BackupPrivacy as Status } from "../lib/types";
 
+/** Why a readable note waits when it links to a locked one (as the backend says it). */
+const LINKED = "a link to a locked note";
+
 export function BackupPrivacy({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [key, setKey] = useState<string | null>(null);
@@ -52,7 +55,7 @@ export function BackupPrivacy({ on, onChange }: { on: boolean; onChange: (on: bo
         <span>🔒 Lock everything in the backup until it's cleared</span>
       </label>
       <small className="muted">
-        A note goes up readable only once the Gardener on this Mac has read it and found nothing sensitive, or you say it's fine. Change it, and it's checked again. Private notes, 1:1s, pictures, the Scratchpad and what you keep about people always stay locked. On this Mac you can read everything.
+        A note goes up readable only once the Gardener on this Mac has read it and found nothing sensitive, or you say it's fine. Change it, and it's checked again. Private notes, 1:1s, pictures, the Scratchpad and what you keep about people always stay locked. A note that links to a locked one waits too, since the link shows its title. On this Mac you can read everything.
       </small>
       {on && status && !status.key && step === "" && (
         <div className="card recovery-key">
@@ -78,7 +81,7 @@ export function BackupPrivacy({ on, onChange }: { on: boolean; onChange: (on: bo
             {(all ? status.waiting : status.waiting.slice(0, 8)).map(([id, title, why]) => (
               <li key={id}>
                 <span>
-                  {title} <span className="muted small-text">· {why ? `looks like ${why}` : "not checked yet"}</span>
+                  {title} <span className="muted small-text">· {why === LINKED ? "links to a locked note, so its title would show" : why ? `looks like ${why}` : "not checked yet"}</span>
                 </span>
                 <span className="row-actions">
                   <button className="ghost small" title="Anyone with access to the repository can read it" onClick={() => settle(api.clearSensitive(id))}>
@@ -95,6 +98,11 @@ export function BackupPrivacy({ on, onChange }: { on: boolean; onChange: (on: bo
             <button className="link-button small-text" onClick={() => setAll(true)}>
               Show all {status.waiting.length}
             </button>
+          )}
+          {status.addresses > 0 && (
+            <p className="muted small-text">
+              {status.addresses} readable {status.addresses === 1 ? "note keeps" : "notes keep"} people's email addresses, from a meeting invite or a mention. Anyone who can read the repository sees them too.
+            </p>
           )}
           <p className="muted small-text">
             Sharing the repository? People see the readable notes, and only a list of locked files for the rest. Never give out this key: it opens everything. On a personal GitHub account, anyone you add can also change the repository; for read-only, put it in a GitHub organization and give them the Read role.

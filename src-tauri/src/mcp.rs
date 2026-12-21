@@ -34,9 +34,12 @@ fn tools() -> Value {
 
 fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
     let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    // An assistant is usually an online AI: it gets what an online Gardener would.
+    let one_on_ones = app.almanac().online_one_on_ones;
+    let ok = |id: &str| app.load(id).is_ok_and(|s| App::may_go_out(&s, one_on_ones));
     Ok(match name {
         "search_notes" => {
-            let hits = app.search(&arg("query"))?;
+            let hits: Vec<_> = app.search(&arg("query"))?.into_iter().filter(|h| ok(&h.id)).collect();
             if hits.is_empty() {
                 "No notes found.".into()
             } else {
@@ -48,13 +51,16 @@ fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
         }
         "read_note" => {
             let s = app.load(&arg("id"))?;
+            if !App::may_go_out(&s, one_on_ones) {
+                crate::bail!("That note is private on this Mac.");
+            }
             let said = crate::connections::Connections::load(&app.almanac().garden_root());
             let links: Vec<String> = said
                 .connection
                 .iter()
                 .filter(|c| !c.hidden && (c.a == s.id || c.b == s.id))
                 .filter_map(|c| {
-                    let other = app.load(if c.a == s.id { &c.b } else { &c.a }).ok()?;
+                    let other = app.load(if c.a == s.id { &c.b } else { &c.a }).ok().filter(|o| App::may_go_out(o, one_on_ones))?;
                     let kind = if c.kind.is_empty() { "connected to".to_string() } else if c.a == s.id { c.kind.clone() } else { format!("({}) ←", c.kind) };
                     Some(format!("- {kind} “{}” (id: {}){}", other.title, other.id, if c.why.is_empty() { String::new() } else { format!(": {}", c.why) }))
                 })
@@ -85,13 +91,14 @@ fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
             let found = app.find_farmers(&arg("name"))?;
             let Some(f) = found.first() else { return Ok("No one by that name in the garden.".into()) };
             let page = app.farmer(&f.farmer.id)?;
-            let notes = page.seeds.iter().map(|s| format!("- {} (id: {}, updated {})", if s.title.is_empty() { "Untitled" } else { &s.title }, s.id, &s.updated[..10.min(s.updated.len())])).collect::<Vec<_>>().join("\n");
-            let todos = page.todos.iter().map(|t| format!("- [ ] {}{} (in {})", t.text, t.due.as_ref().map(|d| format!(" due {d}")).unwrap_or_default(), t.seed_title)).collect::<Vec<_>>().join("\n");
+            let notes = page.seeds.iter().filter(|s| ok(&s.id)).map(|s| format!("- {} (id: {}, updated {})", if s.title.is_empty() { "Untitled" } else { &s.title }, s.id, &s.updated[..10.min(s.updated.len())])).collect::<Vec<_>>().join("\n");
+            let todos = page.todos.iter().filter(|t| ok(&t.seed_id)).map(|t| format!("- [ ] {}{} (in {})", t.text, t.due.as_ref().map(|d| format!(" due {d}")).unwrap_or_default(), t.seed_title)).collect::<Vec<_>>().join("\n");
             format!("{}\n\nNotes:\n{notes}\n\nOpen to-dos:\n{}", f.farmer.name, if todos.is_empty() { "(none)".into() } else { todos })
         }
         "open_todos" => app
             .sprouts(false, None)?
             .iter()
+            .filter(|t| ok(&t.seed_id))
             .take(100)
             .map(|t| format!("- [ ] {}{} (in {})", t.text, t.due.as_ref().map(|d| format!(" due {d}")).unwrap_or_default(), t.seed_title))
             .collect::<Vec<_>>()
@@ -106,10 +113,10 @@ fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
                 "Strategy: {}\nSeedbed (unsorted): {}\n\nBeds:\n{beds}\n\nThemes: {themes}\n\nDue soon:\n{}\n\nFocus today:\n{}\n\nThorns:\n{}\n\nLoose threads:\n{}",
                 a.strategy.guide().name,
                 tree.seedbed.len(),
-                today.due.iter().map(|d| format!("- {} (due {}, in {})", d.text, d.due.clone().unwrap_or_default(), d.seed_title)).collect::<Vec<_>>().join("\n"),
-                today.focus.iter().map(|f| format!("- {}: {}", f.seed.title, f.why.join(", "))).collect::<Vec<_>>().join("\n"),
-                today.thorns.iter().map(|t| format!("- {} ({})", t.text, t.category.clone().unwrap_or_default())).collect::<Vec<_>>().join("\n"),
-                today.threads.iter().map(|t| format!("- {} (in {})", t.text, t.seed_title)).collect::<Vec<_>>().join("\n"),
+                today.due.iter().filter(|d| ok(&d.seed_id)).map(|d| format!("- {} (due {}, in {})", d.text, d.due.clone().unwrap_or_default(), d.seed_title)).collect::<Vec<_>>().join("\n"),
+                today.focus.iter().filter(|f| ok(&f.seed.id)).map(|f| format!("- {}: {}", f.seed.title, f.why.join(", "))).collect::<Vec<_>>().join("\n"),
+                today.thorns.iter().filter(|t| ok(&t.seed_id)).map(|t| format!("- {} ({})", t.text, t.category.clone().unwrap_or_default())).collect::<Vec<_>>().join("\n"),
+                today.threads.iter().filter(|t| ok(&t.seed_id)).map(|t| format!("- {} (in {})", t.text, t.seed_title)).collect::<Vec<_>>().join("\n"),
             )
         }
         "add_to_scratchpad" => {
@@ -205,6 +212,13 @@ mod tests {
         assert!(about.contains("draft cutover plan"), "{about}");
         handle(&app, &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_to_scratchpad","arguments":{"text":"idea from Claude"}}})).unwrap();
         assert_eq!(app.scratchpad().unwrap(), "idea from Claude\n");
+        // A private note and a 1:1 stay on this Mac.
+        let p = app.create(false, None, None).await.unwrap();
+        app.save_from_ui(crate::model::Seed { body: "svc migration: Sam is on a performance plan".into(), private: true, ..p.clone() }).unwrap();
+        let found = text(handle(&app, &json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_notes","arguments":{"query":"migration"}}})).unwrap());
+        assert!(found.contains(&s.id) && !found.contains(&p.id), "{found}");
+        let read = handle(&app, &json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"read_note","arguments":{"id":p.id}}})).unwrap();
+        assert_eq!(read["result"]["isError"], true);
         let bad = handle(&app, &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read_note","arguments":{"id":"nope"}}})).unwrap();
         assert_eq!(bad["result"]["isError"], true);
     }

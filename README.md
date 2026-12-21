@@ -19,7 +19,8 @@ install: no npm, Node or Rust.
 
 **2. Open it.** macOS blocks it the first time, because it isn't signed with an
 Apple Developer ID. Go to **System Settings → Privacy & Security**, scroll
-down, and choose **Open Anyway**.
+down, and choose **Open Anyway**. (A release whose notes say it's signed and
+notarized opens without this.)
 
 **3. Pick the Gardener's AI.** Bloom asks when it first opens:
 

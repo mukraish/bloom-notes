@@ -9,6 +9,7 @@
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-set-theme",
     "opener:allow-open-url",
+    "opener:allow-default-urls",
     "notification:default",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister"

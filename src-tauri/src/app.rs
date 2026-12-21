@@ -28,6 +28,8 @@ pub struct App {
     pub syncing: tokio::sync::Mutex<()>,
     /// Looking for notes that should be private.
     pub looking: tokio::sync::Mutex<()>,
+    /// When private notes were last open, with Touch ID on (see `lock`).
+    pub unlocked: Mutex<Option<std::time::Instant>>,
     pub handle: OnceLock<AppHandle>,
     /// When each seed last counted as showing up in a search: Forage searches
     /// as you type, so one search shouldn't count once per keystroke.
@@ -72,6 +74,7 @@ impl App {
             tending: Default::default(),
             syncing: Default::default(),
             looking: Default::default(),
+            unlocked: Default::default(),
             handle: OnceLock::new(),
             search_seen: Default::default(),
             organize: Default::default(),
@@ -1126,16 +1129,26 @@ impl App {
         v.into_iter().take(most).map(|(m, _)| m).collect()
     }
 
-    /// Whether the Gardener may read a note: not a private one when it would
-    /// be sent to an online service.
+    /// Whether the Gardener may read a note: when it would be sent off this
+    /// Mac, only one that [may go out](Self::may_go_out).
     pub fn may_read(&self, seed: &Seed) -> bool {
-        !seed.private || !self.almanac().online()
+        let a = self.almanac();
+        !a.online() || Self::may_go_out(seed, a.online_one_on_ones)
     }
 
     /// The live seeds the Gardener may read.
     pub fn readable_seeds(&self) -> Vec<Seed> {
-        let online = self.almanac().online();
-        self.live_seeds().into_iter().filter(|s| !online || !s.private).collect()
+        let a = self.almanac();
+        let online = a.online();
+        self.live_seeds().into_iter().filter(|s| !online || Self::may_go_out(s, a.online_one_on_ones)).collect()
+    }
+
+    /// Whether a note may be read by an AI that isn't on this Mac (an online
+    /// one, or an assistant connected to Bloom): never a private note or one
+    /// that plainly holds a password, someone's pay and the like, and a 1:1
+    /// only when you allowed it.
+    pub fn may_go_out(seed: &Seed, one_on_ones: bool) -> bool {
+        !seed.private && (one_on_ones || !(Self::is_one_on_one(seed) || seed.plot.as_deref() == Some(crate::garden::ONE_ON_ONE_PLOT))) && crate::sensitive::signs(seed).is_empty()
     }
 
     pub fn live_seeds(&self) -> Vec<Seed> {
@@ -2791,7 +2804,7 @@ mod tests {
         assert!(app.may_read(&s), "on this Mac, the Gardener can help with it");
         app.almanac.write().unwrap().provider = "anthropic".into();
         assert!(!app.may_read(&s) && app.readable_seeds().is_empty());
-        let hide = crate::ollama::Hidden::of(&app.live_seeds());
+        let hide = crate::ollama::Hidden::of(&app.live_seeds(), false);
         let sent = hide.scrub("Today is Saturday.\n- Robin is on a performance pl\nFrom “Chat with Robin”: Pay stays at $90k\n- Ship the beta Monday");
         assert!(!sent.contains("Robin") && !sent.contains("90k"), "{sent}");
         assert!(sent.contains("Today is Saturday.") && sent.contains("Ship the beta Monday"));

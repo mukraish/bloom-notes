@@ -639,4 +639,6 @@ pub struct BackupPrivacy {
     pub readable: usize,
     /// Locked until you or the Gardener has looked: (id, title, why if it looks sensitive).
     pub waiting: Vec<(String, String, Option<String>)>,
+    /// Readable notes that keep people's email addresses.
+    pub addresses: usize,
 }

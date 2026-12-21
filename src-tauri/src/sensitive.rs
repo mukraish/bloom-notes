@@ -11,7 +11,7 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-const SEEN: &str = "sensitive";
+pub const SEEN: &str = "sensitive";
 /// Notes the Gardener reads for this at once; the rest wait for the next round.
 const AT_ONCE: usize = 40;
 /// Read this much at a time, all of it: what matters can be on the last line.
@@ -80,18 +80,62 @@ pub enum Verdict {
     Unchecked,
 }
 
+/// Why a readable note waits when it links to a locked one: the link would
+/// give the locked note's title away.
+pub const LINKED: &str = "a link to a locked note";
+
 /// What's known about every note, to judge many at once.
 pub struct Checks {
     seen: Seen,
     fine: HashSet<String>,
+    /// Notes that link to a locked one, with the titles they'd give away.
+    links: HashMap<String, Vec<String>>,
+}
+
+/// "It's fine" for one link: the title it names may be read.
+fn link_key(id: &str, title: &str) -> String {
+    key(id, &format!("link:{}", title.trim().to_lowercase()))
 }
 
 impl Checks {
     pub fn of(app: &App) -> Checks {
-        Checks { seen: seen(app), fine: app.index.lock().unwrap_or_else(|p| p.into_inner()).dismissed().unwrap_or_default() }
+        let (seen, fine) = (seen(app), app.index.lock().unwrap_or_else(|p| p.into_inner()).dismissed().unwrap_or_default());
+        let all = app.garden.lock().unwrap_or_else(|p| p.into_inner()).all().0;
+        Checks::with(seen, fine, &all)
     }
 
-    pub fn verdict(&self, s: &Seed) -> Verdict {
+    fn with(seen: Seen, fine: HashSet<String>, all: &[Seed]) -> Checks {
+        let mut c = Checks { seen, fine, links: HashMap::new() };
+        // Locked: private, a 1:1, or not cleared (an empty note gives nothing away).
+        let locked_itself = |c: &Checks, s: &Seed| !App::shareable(s) || match c.own(s) {
+            Verdict::Clear => false,
+            Verdict::Looks(_) => true,
+            Verdict::Unchecked => !s.body.trim().is_empty(),
+        };
+        let mut locked: HashSet<String> = all.iter().filter(|s| locked_itself(&c, s)).map(|s| s.title.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+        let free: Vec<&Seed> = all.iter().filter(|s| !locked_itself(&c, s)).collect();
+        // A note that waits for its link is locked too, so links to it count.
+        loop {
+            let mut more = false;
+            for s in &free {
+                if c.links.contains_key(&s.id) {
+                    continue;
+                }
+                let hits: Vec<String> = crate::links::wikilinks(&s.body).into_iter().filter(|t| locked.contains(&t.trim().to_lowercase()) && !c.fine.contains(&link_key(&s.id, t))).collect();
+                if !hits.is_empty() {
+                    c.links.insert(s.id.clone(), hits);
+                    locked.insert(s.title.trim().to_lowercase());
+                    more = true;
+                }
+            }
+            if !more {
+                break c;
+            }
+        }
+    }
+
+    /// What the note itself says, links aside.
+    fn own(&self, s: &Seed) -> Verdict {
         let fine = |why: &str| self.fine.contains(&key(&s.id, why));
         if let Some(w) = signs(s).into_iter().find(|w| !fine(w)) {
             return Verdict::Looks(w.to_string());
@@ -101,6 +145,19 @@ impl Checks {
             Some(_) => Verdict::Clear,
             None => Verdict::Unchecked,
         }
+    }
+
+    pub fn verdict(&self, s: &Seed) -> Verdict {
+        match self.own(s) {
+            Verdict::Looks(w) => Verdict::Looks(w),
+            _ if self.links.contains_key(&s.id) => Verdict::Looks(LINKED.into()),
+            v => v,
+        }
+    }
+
+    /// The locked titles a note's links name.
+    pub fn linked(&self, id: &str) -> &[String] {
+        self.links.get(id).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -120,7 +177,7 @@ impl Checks {
 pub fn found(app: &App) -> Vec<(Seed, String)> {
     let checks = Checks::of(app);
     let looks = |s: Seed| match checks.verdict(&s) {
-        Verdict::Looks(w) => Some((s, w)),
+        Verdict::Looks(w) if w != LINKED => Some((s, w)),
         _ => None,
     };
     app.live_seeds().into_iter().filter(open).filter_map(looks).collect()
@@ -143,6 +200,14 @@ pub fn standing(app: &App) -> (usize, Vec<(String, String, Option<String>)>) {
     (readable, looks)
 }
 
+/// Readable notes that keep people's email addresses, from a meeting invite
+/// or a mention: anyone who can read the backup sees those too.
+pub fn with_addresses(app: &App) -> usize {
+    let checks = Checks::of(app);
+    let has = |p: &crate::model::Person| p.email.as_deref().is_some_and(|e| e.contains('@'));
+    everything(app).into_iter().filter(|s| checks.verdict(s) == Verdict::Clear && (s.soil.people.iter().any(has) || s.soil.event.as_ref().is_some_and(|e| e.attendees.iter().any(has)))).count()
+}
+
 /// Every note that could be backed up readable, archived ones and reports too.
 fn everything(app: &App) -> Vec<Seed> {
     let g = app.garden.lock().unwrap_or_else(|p| p.into_inner()).all().0;
@@ -157,9 +222,10 @@ pub fn key(id: &str, why: &str) -> String {
 /// looked at again.
 pub fn clear(app: &App, id: &str) -> crate::error::Result<()> {
     let s = app.load(id)?;
+    let links: Vec<String> = Checks::of(app).linked(id).iter().map(|t| link_key(id, t)).collect();
     let mut known = seen(app);
-    for w in signs(&s).into_iter().map(str::to_string).chain(known.get(id).and_then(|(_, w)| w.clone())) {
-        app.index.lock().unwrap_or_else(|p| p.into_inner()).dismiss(&key(id, &w))?;
+    for k in signs(&s).into_iter().map(str::to_string).chain(known.get(id).and_then(|(_, w)| w.clone())).map(|w| key(id, &w)).chain(links) {
+        app.index.lock().unwrap_or_else(|p| p.into_inner()).dismiss(&k)?;
     }
     known.insert(s.id.clone(), (fingerprint(&s), None));
     keep(app, &known);
@@ -176,7 +242,7 @@ pub async fn look(app: &App, now: bool) -> usize {
     let _one = app.looking.lock().await;
     let checks = Checks::of(app);
     let settled = |s: &Seed| now || chrono::DateTime::parse_from_rfc3339(&s.updated).map_or(true, |t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds() > SETTLED_SECS);
-    let todo: Vec<Seed> = everything(app).into_iter().filter(|s| checks.verdict(s) == Verdict::Unchecked && settled(s)).take(AT_ONCE).collect();
+    let todo: Vec<Seed> = everything(app).into_iter().filter(|s| checks.own(s) == Verdict::Unchecked && settled(s)).take(AT_ONCE).collect();
     if todo.is_empty() || !crate::gardener::check(app).await.ok {
         return 0;
     }
@@ -295,6 +361,49 @@ mod tests {
         assert_eq!(now(), Verdict::Unchecked);
         write("Offer for Dana: salary of $185,000. Laptop password: Tulip-4417");
         assert_eq!(now(), Verdict::Looks("a password or key".into()));
+    }
+
+    #[test]
+    fn a_link_to_a_locked_note_waits_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::new(crate::almanac::Almanac { garden_path: tmp.path().to_string_lossy().into(), ..Default::default() }, crate::index::Index::in_memory().unwrap()).unwrap();
+        let note = |id: &str, title: &str, body: &str| app.add_shared(Seed { id: id.into(), title: title.into(), created: "2026-12-01T10:00:00Z".into(), updated: "2026-12-01T10:00:00Z".into(), body: body.into(), ..Default::default() }).unwrap();
+        note("A1", "Dana offer", "Offer for Dana: salary of $185,000");
+        note("B1", "Hiring plan", "Two roles. See [[Dana offer]].");
+        note("C1", "Q1 plan", "Hiring is in [[Hiring plan]].");
+        note("D1", "Roadmap", "Nothing locked here, see [[Q2 ideas]].");
+        for id in ["B1", "C1", "D1"] {
+            clear(&app, id).unwrap();
+        }
+        // Clearing a note says nothing about what it links to.
+        clear(&app, "B1").unwrap();
+        let v = |id: &str| Checks::of(&app).verdict(&app.load(id).unwrap());
+        assert_eq!(v("D1"), Verdict::Clear);
+        // B1 cleared its link above, so neither it nor C1 waits.
+        assert_eq!((v("B1"), v("C1")), (Verdict::Clear, Verdict::Clear));
+        let tmp2 = tempfile::tempdir().unwrap();
+        let app = App::new(crate::almanac::Almanac { garden_path: tmp2.path().to_string_lossy().into(), ..Default::default() }, crate::index::Index::in_memory().unwrap()).unwrap();
+        let note = |id: &str, title: &str, body: &str| app.add_shared(Seed { id: id.into(), title: title.into(), created: "2026-12-01T10:00:00Z".into(), updated: "2026-12-01T10:00:00Z".into(), body: body.into(), ..Default::default() }).unwrap();
+        let mut known = Seen::new();
+        note("A1", "Dana offer", "Offer for Dana: salary of $185,000");
+        for (id, title, body) in [("B1", "Hiring plan", "Two roles. See [[dana offer|the offer]]."), ("C1", "Q1 plan", "Hiring is in [[Hiring plan]].")] {
+            note(id, title, body);
+            known.insert(id.into(), (fingerprint(&app.load(id).unwrap()), None));
+        }
+        keep(&app, &known);
+        let v = |id: &str| Checks::of(&app).verdict(&app.load(id).unwrap());
+        // Each would give a locked title away: one directly, one through the other.
+        assert_eq!((v("B1"), v("C1")), (Verdict::Looks(LINKED.into()), Verdict::Looks(LINKED.into())));
+        assert!(found(&app).iter().all(|(s, _)| s.id == "A1"), "a link is no reason to make a note private");
+        clear(&app, "B1").unwrap();
+        assert_eq!((v("B1"), v("C1")), (Verdict::Clear, Verdict::Clear));
+        app.update("B1", |s| { s.body = "Two roles. See [[Dana offer]] and [[Pay review]].".into(); Ok(()) }).unwrap();
+        note("E1", "Pay review", "Bonus pool: $40k for bonuses across the team, salary bands next.");
+        let mut known = seen(&app);
+        known.insert("B1".into(), (fingerprint(&app.load("B1").unwrap()), None));
+        keep(&app, &known);
+        // Only the new link counts: the old one was cleared.
+        assert_eq!(Checks::of(&app).linked("B1"), ["Pay review".to_string()]);
     }
 
     /// BLOOM_TRY=1 cargo test try_sensitive -- --ignored --nocapture

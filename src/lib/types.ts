@@ -692,6 +692,10 @@ export interface Almanac {
   encrypt_private?: boolean;
   /** Ask may add marked general knowledge where the notes say nothing. */
   ask_general?: boolean;
+  /** An AI off this Mac (online, or connected assistants) may read 1:1s. */
+  online_one_on_ones?: boolean;
+  /** Touch ID before a private note or a 1:1 opens. */
+  lock_private?: boolean;
   /** Look on GitHub now and then for a newer Bloom. */
   check_updates?: boolean;
   sync_every_minutes: number;
@@ -740,6 +744,8 @@ export interface BackupPrivacy {
   readable: number;
   /** Locked until cleared: [id, title, why if it looks sensitive]. */
   waiting: [string, string, string | null][];
+  /** Readable notes that keep people's email addresses. */
+  addresses: number;
 }
 
 export interface GardenerStatus {

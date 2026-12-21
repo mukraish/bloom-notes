@@ -1242,8 +1242,14 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       return { title: "Design doc", url: args.url };
     case "root_status":
       return { google: false, jira: false, confluence: false, github_token: false };
+    case "unlock_private":
+      return true;
+    case "lock_private":
+      return null;
+    case "garden_empty":
+      return false;
     case "backup_privacy":
-      return { key: true, locked: 0, exposed: 0, readable: 14, waiting: [["a", "March cycle", "someone's pay"], ["b", "Kafka sync", null]] };
+      return { key: true, locked: 0, exposed: 0, readable: 14, waiting: [["a", "March cycle", "someone's pay"], ["c", "Platform roadmap", "a link to a locked note"], ["b", "Kafka sync", null]], addresses: 3 };
     case "new_backup_key":
       return "BLOOM-PREVIEW-ONLY";
     case "evidence":
