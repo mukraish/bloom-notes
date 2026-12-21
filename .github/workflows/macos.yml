@@ -211,13 +211,21 @@ jobs:
           codesign --verify --deep --strict "$mount/Bloom Notes.app"
           if [ -n "$SIGNED" ]; then
             # Signed with a Developer ID, notarized, and the ticket stapled: opens without a warning.
-            codesign -dv "$mount/Bloom Notes.app" 2>&1 | grep -q "Authority=Developer ID Application"
-            xcrun stapler validate "$mount/Bloom Notes.app"
-            spctl --assess --type execute "$mount/Bloom Notes.app"
-            codesign -dv "$mount/Bloom Notes.app/Contents/MacOS/bloom-listen" 2>&1 | grep -q "flags=.*runtime"
+            # -dvv: with one v, codesign doesn't say who signed it.
+            codesign -dvv "$mount/Bloom Notes.app" 2>&1 | grep -q "^Authority=Developer ID Application" \
+              || { echo "::error::The app isn't signed with a Developer ID."; exit 1; }
+            xcrun stapler validate "$mount/Bloom Notes.app" > /dev/null \
+              || { echo "::error::Apple's notarization ticket isn't stapled to the app."; exit 1; }
+            spctl --assess --type execute "$mount/Bloom Notes.app" \
+              || { echo "::error::Gatekeeper would turn the app down."; exit 1; }
+            for program in bloom-notes bloom-listen; do
+              codesign -dv "$mount/Bloom Notes.app/Contents/MacOS/$program" 2>&1 | grep -q "flags=.*runtime" \
+                || { echo "::error::$program isn't signed with the hardened runtime."; exit 1; }
+            done
           fi
           for program in bloom-notes bloom-listen; do
-            lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64
+            lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64 \
+              || { echo "::error::$program isn't built for Apple Silicon."; exit 1; }
           done
           hdiutil detach "$mount"
           mkdir -p out
