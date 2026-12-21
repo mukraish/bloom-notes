@@ -51,6 +51,8 @@ pub struct Almanac {
     pub encrypt_private: bool,
     pub sync_every_minutes: u64,
     pub auto_sync: bool,
+    /// Look on GitHub now and then for a newer Bloom.
+    pub check_updates: bool,
     pub google_client_id: String,
     /// Where Google sign-in and Calendar live. Empty is Google itself; a local
     /// address (the demo services in demo/) lets you try Bloom without an account.
@@ -245,6 +247,7 @@ impl Default for Almanac {
             github_remote: String::new(),
             encrypt_private: true,
             ask_general: true,
+            check_updates: true,
             sync_every_minutes: 30,
             auto_sync: true,
             google_client_id: String::new(),

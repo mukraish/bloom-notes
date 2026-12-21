@@ -1,5 +1,6 @@
 import type { GardenerStatus } from "../lib/types";
 import { formatTime } from "../lib/format";
+import { openExternal } from "../lib/api";
 
 export function StatusBar({ status, onSync, onTend, onGardener }: { status: GardenerStatus | null; onSync: () => void; onTend: () => void; onGardener: () => void }) {
   if (!status) return <footer className="status-bar" />;
@@ -18,6 +19,11 @@ export function StatusBar({ status, onSync, onTend, onGardener }: { status: Gard
         {status.sync_state === "syncing" ? "🔄" : status.sync_state === "error" ? "⚠️" : "☁️"} {status.sync_message}
         {status.last_sync && <span className="muted"> · {formatTime(status.last_sync, true)}</span>}
       </button>
+      {status.update && (
+        <button className="status-item update" onClick={() => openExternal(status.update!.url)} title="Opens the release page, where the download is. Your notes and settings stay as they are.">
+          ⬆️ Bloom {status.update.version} is available
+        </button>
+      )}
     </footer>
   );
 }

@@ -692,6 +692,8 @@ export interface Almanac {
   encrypt_private?: boolean;
   /** Ask may add marked general knowledge where the notes say nothing. */
   ask_general?: boolean;
+  /** Look on GitHub now and then for a newer Bloom. */
+  check_updates?: boolean;
   sync_every_minutes: number;
   auto_sync: boolean;
   google_client_id: string;
@@ -747,6 +749,8 @@ export interface GardenerStatus {
   sync_state: "idle" | "syncing" | "error" | "disabled";
   sync_message: string;
   last_sync?: string | null;
+  /** A newer Bloom on GitHub, if there is one. */
+  update?: { version: string; url: string } | null;
 }
 
 export type Provider = "ollama" | "anthropic" | "openai" | "compatible";

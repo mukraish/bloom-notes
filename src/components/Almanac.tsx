@@ -196,6 +196,9 @@ export function Almanac({
           <div className="dialog-body">
             {page === "general" && (
               <>
+            <h3>Updates</h3>
+            {check("check_updates", "Tell me when a new version of Bloom is out")}
+            <small className="muted">Bloom asks GitHub for its latest release when it opens and twice a day after, and shows a note in the bottom corner. Nothing about you or your notes is sent.</small>
             <h3>Appearance</h3>
             <div className="segmented theme-pick" role="radiogroup" aria-label="Appearance">
               {(

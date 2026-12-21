@@ -494,6 +494,8 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
           { name: "Marlow", line: "Waiting on Marlow for the quote", shared: false },
         ],
       };
+    case "check_updates":
+      return null;
     case "topic_areas":
       return [["topics", "Topics"]];
     case "clear_sensitive":
@@ -1263,6 +1265,7 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
         message: "Browser preview: the Gardener runs in the desktop app",
         sync_state: "disabled",
         sync_message: "Garden sync runs in the desktop app",
+        update: { version: "0.1.2", url: "https://github.com/mukraish/bloom-notes/releases/latest" },
       };
     case "check_ollama":
       return { ok: false, models: [], message: "Not available in the browser preview" };
