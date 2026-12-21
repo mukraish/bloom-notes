@@ -10,6 +10,8 @@
 3. Open Bloom Notes. macOS blocks it the first time, because it isn't signed
    with an Apple Developer ID. Go to **System Settings → Privacy & Security**,
    scroll down, and choose **Open Anyway**. Each new version asks once more.
+   If the release notes say it's signed and notarized, skip this step: it
+   opens like any other app.
 
 The app is complete: you don't need npm, Node, Rust or Xcode. To update,
 download the new version and replace the old one. Your notes and settings are

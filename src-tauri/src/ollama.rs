@@ -47,9 +47,9 @@ fn bare(s: &str) -> String {
 }
 
 impl Hidden {
-    pub fn of(seeds: &[crate::model::Seed]) -> Hidden {
+    pub fn of(seeds: &[crate::model::Seed], one_on_ones: bool) -> Hidden {
         let mut h = Hidden::default();
-        for s in seeds.iter().filter(|s| s.private) {
+        for s in seeds.iter().filter(|s| !crate::app::App::may_go_out(s, one_on_ones)) {
             h.notes.push(bare(&s.body));
             h.parts.extend(std::iter::once(s.title.as_str()).chain(s.body.lines().flat_map(crate::text::sentences)).map(bare).filter(|p| p.split(' ').count() >= 3));
         }

@@ -55,11 +55,57 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
 
+      # Signed and notarized once the Apple Developer secrets are in the
+      # repository's settings (Settings > Secrets and variables > Actions):
+      #   APPLE_CERTIFICATE           the Developer ID Application .p12, as base64
+      #   APPLE_CERTIFICATE_PASSWORD  the password it was exported with
+      #   APPLE_SIGNING_IDENTITY      optional: found in the certificate otherwise
+      # and, to notarize, either an app-specific password:
+      #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+      # or an App Store Connect API key:
+      #   APPLE_API_ISSUER, APPLE_API_KEY (its ID), APPLE_API_PRIVATE_KEY (the .p8 file's text)
+      # Without them it builds unsigned, as before.
+      - name: Check for signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "SIGNED=" >> "$GITHUB_ENV"
+            echo "::notice::No APPLE_CERTIFICATE secret: building unsigned."
+          elif [ -z "$APPLE_ID" ] && [ -z "$APPLE_API_KEY" ]; then
+            echo "::error::APPLE_CERTIFICATE is set, but nothing to notarize with. Add APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID, or APPLE_API_ISSUER, APPLE_API_KEY and APPLE_API_PRIVATE_KEY."
+            exit 1
+          else
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          fi
+
       # One app for both Apple Silicon and Intel Macs.
       - name: Build the app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: |
+          # Empty ones would read as set.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY; do
+            [ -n "${!name}" ] || unset "$name"
+          done
+          if [ -n "$APPLE_API_PRIVATE_KEY" ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+          fi
+          unset APPLE_API_PRIVATE_KEY
           current=$(node -p "require('./src-tauri/tauri.conf.json').version")
           npm run tauri build -- --target universal-apple-darwin --bundles dmg --config "{\"version\":\"${VERSION:-$current}\"}"
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Check the DMG
         run: |
@@ -68,6 +114,12 @@ jobs:
           mount=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
           codesign --verify --deep --strict "$mount/Bloom Notes.app"
+          if [ -n "$SIGNED" ]; then
+            # Signed with a Developer ID, notarized, and the ticket stapled: opens without a warning.
+            codesign -dv "$mount/Bloom Notes.app" 2>&1 | grep -q "Authority=Developer ID Application"
+            xcrun stapler validate "$mount/Bloom Notes.app"
+            spctl --assess --type execute -vv "$mount/Bloom Notes.app"
+          fi
           for program in bloom-notes bloom-listen; do
             lipo "$mount/Bloom Notes.app/Contents/MacOS/$program" -verify_arch arm64 x86_64
           done
@@ -86,12 +138,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cat > notes.md <<'NOTES'
+          if [ -n "$SIGNED" ]; then
+            cat > notes.md <<'NOTES'
+          ## Install
+          Download the `.dmg` below, open it, and drag **Bloom Notes** to **Applications**. It's signed and notarized by Apple, so it opens like any other app.
+
+          NOTES
+          else
+            cat > notes.md <<'NOTES'
           ## Install
           1. Download the `.dmg` below, open it, and drag **Bloom Notes** to **Applications**.
           2. Open Bloom Notes. macOS will block it, because it isn't signed with an Apple Developer ID.
           3. Go to **System Settings > Privacy & Security**, scroll down, and choose **Open Anyway**. You only do this once for each version.
 
+          NOTES
+          fi
+          cat >> notes.md <<'NOTES'
           Runs on Apple Silicon and Intel Macs, macOS 12 or later. Transcribing meetings on your Mac needs macOS 26. The Gardener uses [Ollama](https://ollama.com), or a service you choose: see [Setting up Bloom Notes](https://github.com/mukraish/bloom-notes/blob/main/docs/setup.md).
 
           NOTES

@@ -52,6 +52,8 @@ mod ollama;
 mod persona;
 mod roots;
 mod sealed;
+mod choices;
+mod lock;
 mod secrets;
 mod sync;
 mod text;
@@ -101,7 +103,31 @@ fn garden_tree(app: S) -> Result<GardenTree> {
 
 #[tauri::command]
 fn load_seed(app: S, id: String) -> Result<Seed> {
+    if app.load(&id).is_ok_and(|s| app.locked(&s)) {
+        crate::bail!("{}", lock::LOCKED);
+    }
     app.visit(&id)
+}
+
+/// Touch ID, then private notes and 1:1s open for a while.
+#[tauri::command]
+async fn unlock_private(app: S<'_>) -> Result<bool> {
+    app.unlock().await
+}
+
+#[tauri::command]
+fn lock_private(app: S) {
+    app.lock_now();
+}
+
+/// What search shows of a note that's locked: its title, not its words.
+fn hide_locked(app: &App, mut hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    for h in &mut hits {
+        if app.load(&h.id).is_ok_and(|s| app.locked(&s)) {
+            h.snippet = lock::LOCKED.into();
+        }
+    }
+    hits
 }
 
 #[tauri::command]
@@ -111,6 +137,8 @@ async fn create_seed(app: S<'_>, attach_context: bool, event: Option<CalendarEve
 
 #[tauri::command]
 fn save_seed(app: S, seed: Seed) -> Result<Seed> {
+    // Writing in one keeps them open.
+    let _ = app.locked(&seed);
     app.save_from_ui(seed)
 }
 
@@ -149,7 +177,7 @@ fn list_beds(app: S) -> Result<Vec<BedRef>> {
 
 #[tauri::command]
 fn forage(app: S, query: String) -> Result<Vec<SearchHit>> {
-    app.search(&query)
+    Ok(hide_locked(&app, app.search(&query)?))
 }
 
 #[tauri::command]
@@ -861,7 +889,7 @@ fn visit_topic(app: S, key: String) -> Result<()> {
 
 #[tauri::command]
 async fn forage_meaning(app: S<'_>, query: String) -> Result<Vec<SearchHit>> {
-    app.search_meaning(&query).await
+    Ok(hide_locked(&app, app.search_meaning(&query).await?))
 }
 
 #[tauri::command]
@@ -1052,12 +1080,18 @@ fn delete_secret(name: String) -> Result<()> {
     secrets::delete(&name)
 }
 
+/// No notes at all, archived ones included: a fresh start.
+#[tauri::command]
+async fn garden_empty(app: S<'_>) -> Result<bool> {
+    Ok(app.garden.lock().unwrap_or_else(|p| p.into_inner()).all().0.is_empty())
+}
+
 /// Whether private notes are encrypted in the backup, and what that leaves open.
 #[tauri::command]
 async fn backup_privacy(app: S<'_>) -> Result<model::BackupPrivacy> {
     let root = app.garden.lock().unwrap_or_else(|p| p.into_inner()).root.clone();
     let (readable, waiting) = sensitive::standing(&app);
-    Ok(model::BackupPrivacy { key: secrets::has(BACKUP_KEY), locked: sealed::locked(&root), exposed: sync::exposed(&root).await, readable, waiting })
+    Ok(model::BackupPrivacy { key: secrets::has(BACKUP_KEY), locked: sealed::locked(&root), exposed: sync::exposed(&root).await, readable, waiting, addresses: sensitive::with_addresses(&app) })
 }
 
 const BACKUP_KEY: &str = "backup_key";
@@ -1115,6 +1149,8 @@ async fn restore_backup(app: S<'_>, remote: String, key: Option<String>) -> Resu
         }
     }
     app.reindex()?;
+    // Snoozes, suggestions you turned down and the like, from the Macs it was backed up on.
+    let _ = choices::sync(&app);
     app.emit("garden-changed");
     Ok((app.live_seeds().len(), sealed::locked(&root)))
 }
@@ -1594,6 +1630,9 @@ pub fn run() {
             delete_secret,
             gardener_status,
             backup_privacy,
+            garden_empty,
+            unlock_private,
+            lock_private,
             check_updates,
             new_backup_key,
             keep_backup_key,

@@ -15,6 +15,8 @@ import { forgetStrategy } from "./NoteHelper";
 import { applyTheme } from "../lib/theme";
 
 export const SETUP_DONE_KEY = "bloom-setup-done";
+/** Set once setup has been offered for an empty garden; cleared when notes come. */
+export const SETUP_EMPTY_KEY = "bloom-setup-empty";
 
 type Tool = "calendar" | "jira" | "confluence" | "github" | "obsidian";
 const TOOLS: { key: Tool; icon: string; name: string; what: string }[] = [

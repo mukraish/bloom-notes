@@ -29,7 +29,7 @@ pub(crate) fn ollama(app: &App) -> Ollama {
     let a = app.almanac();
     let o = Ollama::new(app.http.clone(), &a.ollama_url).with_cloud(crate::cloud::Cloud::for_provider(&a.provider, &a.cloud.compatible_url, None));
     if a.online() {
-        o.hiding(crate::ollama::Hidden::of(&app.live_seeds()))
+        o.hiding(crate::ollama::Hidden::of(&app.live_seeds(), a.online_one_on_ones))
     } else {
         o
     }
@@ -1092,12 +1092,15 @@ pub async fn sync_now(app: &App) -> Result<String> {
     let result = match key {
         Ok(None) if a.encrypt_private => Err(crate::error::Error::msg("Nothing is sent until you've saved a recovery key. It takes a minute: Settings, Backup & privacy.")),
         Ok(key) => {
+            // What the other Macs decided first: notes they checked needn't be read again.
+            let _ = crate::choices::sync(app);
             if a.encrypt_private {
                 // What's new is looked at first, so most of it needn't be locked at all.
                 crate::sensitive::look(app, true).await;
+                let _ = crate::choices::sync(app);
             }
             let mut tries = 0;
-            loop {
+            let r = loop {
                 let checks = crate::sensitive::Checks::of(app);
                 let open = |s: &Seed, out: bool| App::shareable(s) && checks.may_go_readable(s, out);
                 let r = sync::sync(&root, &a.github_remote, token.as_deref(), a.encrypt_private, key.as_ref(), a.encrypt_private.then_some(&open as &(dyn Fn(&Seed, bool) -> bool + Sync))).await;
@@ -1106,7 +1109,12 @@ pub async fn sync_now(app: &App) -> Result<String> {
                     Err(e) if e.to_string() == sync::CHANGED && tries < 4 => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
                     _ => break r,
                 }
+            };
+            // And what came with the pull. It goes up with the next backup.
+            if r.is_ok() && crate::choices::sync(app).is_ok_and(|n| n > 0) {
+                app.emit("garden-changed");
             }
+            r
         }
         Err(e) => Err(e),
     };
