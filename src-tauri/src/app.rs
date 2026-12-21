@@ -66,6 +66,7 @@ impl App {
                 sync_message: if sync_state == SyncState::Disabled { "No GitHub backup set up" } else { "GitHub backup is on" }.into(),
                 sync_state,
                 last_sync: None,
+                update: None,
             }),
             http,
             tending: Default::default(),

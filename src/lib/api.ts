@@ -286,6 +286,7 @@ export const api = {
   checkOllama: () => call<OllamaCheck>("check_ollama"),
   syncNow: () => call<string>("sync_now"),
   backupPrivacy: () => call<BackupPrivacy>("backup_privacy"),
+  checkUpdates: () => call<{ version: string; url: string } | null>("check_updates"),
   newBackupKey: () => call<string>("new_backup_key"),
   keepBackupKey: (key: string) => call<void>("keep_backup_key", { key }),
   chooseBackupPassphrase: (phrase: string) => call<void>("choose_backup_passphrase", { phrase }),

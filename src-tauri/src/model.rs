@@ -315,6 +315,15 @@ pub struct GardenerStatus {
     pub sync_state: SyncState,
     pub sync_message: String,
     pub last_sync: Option<String>,
+    /// A newer Bloom on GitHub, if there is one.
+    pub update: Option<NewVersion>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct NewVersion {
+    pub version: String,
+    /// Its release page, with the download.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,6 +1,7 @@
 //! Bloom Notes desktop app.
 
 mod almanac;
+mod updates;
 mod attention;
 mod app;
 mod error;
@@ -1146,6 +1147,12 @@ fn settle_versions(app: S, copy: String, keep: String) -> Result<()> {
     Ok(())
 }
 
+/// Looks on GitHub for a newer Bloom now.
+#[tauri::command]
+async fn check_updates(app: S<'_>) -> Result<Option<model::NewVersion>> {
+    Ok(updates::look(&app).await)
+}
+
 #[tauri::command]
 fn gardener_status(app: S) -> GardenerStatus {
     app.status()
@@ -1401,6 +1408,7 @@ pub fn run() {
 
             let notifier = tauri_app.handle().clone();
             let opener = tauri_app.handle().clone();
+            tauri::async_runtime::spawn(updates::run(app.clone()));
             tauri::async_runtime::spawn(gardener::run_schedule(
                 app,
                 move |title, body| {
@@ -1586,6 +1594,7 @@ pub fn run() {
             delete_secret,
             gardener_status,
             backup_privacy,
+            check_updates,
             new_backup_key,
             keep_backup_key,
             use_backup_key,
