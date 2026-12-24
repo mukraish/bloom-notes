@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import { seedbedExtensions } from "./extensions";
 import { docToMarkdown, markdownToHtml } from "./markdown";
@@ -7,7 +7,14 @@ import { addItem, addSummary } from "./meetingSection";
 import type { ListenItem } from "../lib/types";
 
 const item = (id: number, kind: ListenItem["kind"], text: string, who = "", due: string | null = null): ListenItem => ({ id, kind, text, who, due, state: "new" });
-const note = (md: string) => new Editor({ extensions: seedbedExtensions({ slackStyleBold: true, headless: true }), content: markdownToHtml(md) });
+const made: Editor[] = [];
+const note = (md: string) => {
+  const e = new Editor({ extensions: seedbedExtensions({ slackStyleBold: true, headless: true }), content: markdownToHtml(md) });
+  made.push(e);
+  return e;
+};
+// Closed before the test's page goes, so none of their timers outlive it.
+afterEach(() => made.splice(0).forEach((e) => e.destroy()));
 const md = (e: Editor) => docToMarkdown(e.getJSON()).trim();
 
 describe("adding what a meeting gave to the note", () => {
