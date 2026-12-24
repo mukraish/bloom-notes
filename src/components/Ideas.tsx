@@ -56,9 +56,16 @@ export function IdeasView({ tree, onOpenSeed, onChanged, notify }: { tree: Garde
 
   const shown = (ideas ?? []).filter((i) => kind === "all" || i.kind === kind);
   const card = (i: Idea) => (
-    <article key={i.id} className="idea-card">
-      <span className="idea-kind">
-        {KINDS[i.kind]?.icon} {KINDS[i.kind]?.name}
+    <article key={i.id} className={`idea-card ${i.state === "kept" ? "kept" : "undecided"}`}>
+      <span className="idea-top">
+        <span className="idea-kind">
+          {KINDS[i.kind]?.icon} {KINDS[i.kind]?.name}
+        </span>
+        {i.state === "kept" ? (
+          <span className="idea-badge kept">{i.seed_id ? "🌱 Planted" : "⭐ Kept"}</span>
+        ) : (
+          <span className="idea-badge new">New</span>
+        )}
       </span>
       <strong className="idea-title">{i.title}</strong>
       <p>{i.why}</p>
@@ -91,18 +98,19 @@ export function IdeasView({ tree, onOpenSeed, onChanged, notify }: { tree: Garde
           </button>
         )}
         {i.state === "new" && (
-          <button className="ghost small" onClick={() => void decide(i, "kept")}>
-            Keep
+          <button className="ghost small" title="Hold on to it: it moves to Kept" onClick={() => void decide(i, "kept")}>
+            ⭐ Keep
           </button>
         )}
-        <button className="ghost small" onClick={() => void decide(i, "dismissed")}>
-          {i.state === "new" ? "No" : "Remove"}
+        <button className="ghost small" title={i.state === "new" ? "Not for you: it won't be suggested again" : "Take it off your kept ideas"} onClick={() => void decide(i, "dismissed")}>
+          {i.state === "new" ? "✕ No" : "Remove"}
         </button>
       </span>
     </article>
   );
   const fresh = shown.filter((i) => i.state === "new");
   const kept = shown.filter((i) => i.state === "kept");
+  const refused = shown.filter((i) => i.state === "dismissed");
 
   return (
     <div className="page ideas">
@@ -137,16 +145,47 @@ export function IdeasView({ tree, onOpenSeed, onChanged, notify }: { tree: Garde
       </section>
       {ideas && shown.length === 0 && !thinking && <p className="muted">None yet. Pick a kind and ask the Gardener to think of some.</p>}
       {fresh.length > 0 && (
-        <>
-          <h2>New</h2>
+        <section className="idea-group undecided">
+          <div className="idea-group-head">
+            <h2>🆕 To decide · {fresh.length}</h2>
+            <span className="muted small-text">New ideas from your notes. Keep the ones worth holding on to, say no to the rest.</span>
+          </div>
           <div className="idea-grid">{fresh.map(card)}</div>
-        </>
+        </section>
       )}
       {kept.length > 0 && (
-        <>
-          <h2>Kept</h2>
+        <section className="idea-group kept">
+          <div className="idea-group-head">
+            <h2>⭐ Kept · {kept.length}</h2>
+            <span className="muted small-text">Ideas you chose to keep. Plant one to make it a note with its first step as a to-do.</span>
+          </div>
           <div className="idea-grid">{kept.map(card)}</div>
-        </>
+        </section>
+      )}
+      {refused.length > 0 && (
+        <details className="idea-group refused">
+          <summary className="idea-group-head">
+            <h2>👎 Said no · {refused.length}</h2>
+            <span className="muted small-text">The Gardener won't suggest these again, or the same thing in other words.</span>
+          </summary>
+          <ul className="idea-refused">
+            {refused.map((i) => (
+              <li key={i.id}>
+                <span>
+                  {KINDS[i.kind]?.icon} {i.title}
+                </span>
+                <span className="row-actions">
+                  <button className="link-button small-text" title="Move it back to To decide" onClick={() => void decide(i, "new")}>
+                    Reconsider
+                  </button>
+                  <button className="link-button small-text" title="Keep it after all" onClick={() => void decide(i, "kept")}>
+                    Keep it
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

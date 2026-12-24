@@ -2,12 +2,14 @@
 // task, each with a speed test), or an online one (Claude, ChatGPT, or any
 // OpenAI-style server) with its API key in the Keychain.
 
+import { fitModels, sameModel } from "../lib/modelFit";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { Almanac, CloudModel, CloudModels, CloudSettings, ModelInfo, Provider, SpeedTest, TaskModels } from "../lib/types";
+import { ollamaAddress, onThisMac, THIS_MAC } from "../lib/ollamaAddress";
+import type { Almanac, CloudModel, CloudModels, CloudSettings, ModelInfo, OllamaFound, Provider, SpeedTest, TaskModels } from "../lib/types";
 
 const PROVIDERS: { key: Provider; label: string }[] = [
-  { key: "ollama", label: "🖥 On this Mac (Ollama)" },
+  { key: "ollama", label: "🖥 Ollama" },
   { key: "anthropic", label: "Claude" },
   { key: "openai", label: "ChatGPT" },
   { key: "compatible", label: "Other" },
@@ -30,7 +32,7 @@ const DEFAULT_CLOUD: CloudSettings = {
 };
 
 const TASKS: { key: keyof TaskModels; label: string; hint: string }[] = [
-  { key: "quick", label: "⚡ Quick jobs", hint: "Sorting each note as you write, plant labels, scratchpad suggestions. Runs often in the background: pick something fast." },
+  { key: "quick", label: "⚡ Quick jobs", hint: "Sorting each note as you write, plant labels, where a note's pieces go. Runs often in the background: pick something fast." },
   { key: "organize", label: "🧭 Organize", hint: "Reorganizing the whole garden: one call per note, so speed adds up." },
   { key: "writing", label: "✍️ Writing", hint: "Reports, summaries and note tools. A bigger model writes better." },
   { key: "ask", label: "🌿 Ask the Gardener", hint: "Answering your questions from your notes, with sources." },
@@ -40,7 +42,7 @@ const describe = (m: ModelInfo) =>
   [m.name, m.parameters, `${m.size_gb} GB`, m.thinking ? "reasoning" : "", m.loaded ? "loaded" : ""].filter(Boolean).join(" · ");
 
 /** Matches "nomic-embed-text" to "nomic-embed-text:latest". */
-const same = (a: string, b: string) => a === b || a.replace(/:latest$/, "") === b.replace(/:latest$/, "");
+const same = sameModel;
 
 type Props = {
   form: Almanac;
@@ -210,12 +212,20 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [error, setError] = useState("");
   const [tests, setTests] = useState<Record<string, SpeedTest | "testing" | string>>({});
+  // What was changed or is missing so the models are ones this Ollama has.
+  const [fit, setFit] = useState<{ notes: string[]; blocked: boolean } | null>(null);
 
   const load = () => {
     setError("");
+    setFit(null);
     api
       .ollamaModels(form.ollama_url)
-      .then(setModels)
+      .then((list) => {
+        setModels(list);
+        const f = fitModels(form, list);
+        for (const [k, v] of Object.entries(f.changes)) set(k as keyof Almanac, v as never);
+        setFit(f.notes.length ? { notes: f.notes, blocked: f.blocked } : null);
+      })
       .catch((e) => {
         setModels(null);
         setError(String(e));
@@ -286,14 +296,25 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
 
   return (
     <div className="model-settings">
+      <OllamaWhere url={form.ollama_url} onChange={(u) => set("ollama_url", u)} />
       <div className="chart-head">
         <span className={`status-line ${models ? "ok" : "warn"}`}>
-          {models ? `● ${chat.length} chat and ${embed.length} embedding models in Ollama` : error ? `● Can't list models: ${error}` : "Checking Ollama…"}
+          {models ? `● ${chat.length} chat and ${embed.length} embedding models in Ollama` : error ? `● Can't reach Ollama at ${form.ollama_url}: ${error}` : "Checking Ollama…"}
         </span>
         <button className="ghost small" onClick={load}>
           ↻ Refresh
         </button>
       </div>
+      {fit && (
+        <div className={`model-fit ${fit.blocked ? "warn" : ""}`} role="status">
+          {fit.notes.map((n) => (
+            <p key={n}>
+              {fit.blocked ? "⚠️ " : "ℹ️ "}
+              {n}
+            </p>
+          ))}
+        </div>
+      )}
       {row("Default model", "Used for every task without its own model below.", picker(form.chat_model, (v) => set("chat_model", v), chat), form.chat_model)}
       <details className="task-models" open={Object.values(tasks).some(Boolean) || undefined}>
         <summary>Use a different model for some tasks</summary>
@@ -311,6 +332,88 @@ function OllamaModels({ form, set }: { form: Almanac; set: <K extends keyof Alma
         Reasoning models (like Qwen 3.5) run with their thinking turned off, which makes them many times faster. New models: run{" "}
         <code>ollama pull &lt;name&gt;</code>, then ↻ Refresh. Models stay loaded 30 minutes after use; two large ones at once can crowd memory.
       </p>
+    </div>
+  );
+}
+
+/** Where Ollama runs: this Mac, or another computer you name or find. */
+function OllamaWhere({ url, onChange }: { url: string; onChange: (url: string) => void }) {
+  const [elsewhere, setElsewhere] = useState(() => !onThisMac(url || THIS_MAC));
+  const [typed, setTyped] = useState(elsewhere ? url : "");
+  const [found, setFound] = useState<OllamaFound[] | "looking" | null>(null);
+  const [error, setError] = useState("");
+
+  const use = (u: string) => {
+    const full = ollamaAddress(u);
+    setTyped(onThisMac(full) ? "" : full);
+    setElsewhere(!onThisMac(full));
+    if (full && full !== url) onChange(full);
+  };
+  const look = () => {
+    setFound("looking");
+    setError("");
+    api
+      .findOllama()
+      .then(setFound)
+      .catch((e) => {
+        setFound(null);
+        setError(String(e));
+      });
+  };
+
+  return (
+    <div className="ollama-where">
+      <div className="segmented" role="radiogroup" aria-label="Where Ollama runs">
+        <button role="radio" aria-checked={!elsewhere} className={!elsewhere ? "on" : ""} onClick={() => use(THIS_MAC)}>
+          On this Mac
+        </button>
+        <button role="radio" aria-checked={elsewhere} className={elsewhere ? "on" : ""} onClick={() => setElsewhere(true)}>
+          On another computer
+        </button>
+      </div>
+      {elsewhere && (
+        <>
+          <div className="ollama-address">
+            <input
+              aria-label="The other computer's address"
+              value={typed}
+              placeholder="192.168.1.20 or desktop.local"
+              onChange={(e) => setTyped(e.target.value)}
+              onBlur={() => typed.trim() && use(typed)}
+              onKeyDown={(e) => e.key === "Enter" && typed.trim() && use(typed)}
+            />
+            <button className="ghost small" onClick={look} disabled={found === "looking"}>
+              {found === "looking" ? "Looking…" : "🔍 Find on my network"}
+            </button>
+          </div>
+          {Array.isArray(found) && (
+            <ul className="ollama-found">
+              {found.length === 0 && <li className="muted small-text">No Ollama answered on your network. On the other computer, check it's running and accepts connections (below).</li>}
+              {found.map((f) => {
+                const current = ollamaAddress(url) === f.url;
+                return (
+                  <li key={f.url}>
+                    <div>
+                      <strong>{f.name}</strong>
+                      <small className="muted">
+                        {" "}
+                        {f.this_mac ? "" : `${f.url} · `}Ollama {f.version} · {f.models.length ? `${f.models.length} model${f.models.length === 1 ? "" : "s"}: ${f.models.slice(0, 3).join(", ")}${f.models.length > 3 ? "…" : ""}` : "no models yet"}
+                      </small>
+                    </div>
+                    {current ? <span className="ok small-text">In use</span> : <button className="small" onClick={() => use(f.url)}>Use</button>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {error && <p className="warn small-text">Couldn't look: {error}</p>}
+          <p className="muted small-text">
+            Your notes go to that computer over your network. Private notes and 1:1s stay away from the Gardener there, as they do from an online AI.
+            On that computer, Ollama has to accept connections from other computers: set <code>OLLAMA_HOST=0.0.0.0</code>, restart Ollama, and
+            allow port 11434 on private networks. Bloom looks round your network only when you press Find.
+          </p>
+        </>
+      )}
     </div>
   );
 }

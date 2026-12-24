@@ -166,15 +166,6 @@ pub fn classify_line(line: &str) -> Option<ThreadKind> {
     None
 }
 
-static VALUE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(\bvalue\b|\bimpact\b|\bsaves?\b|\bsavings\b|\bcustomers?\b|\brevenue\b|\bcost\b|\$\d|\bso that\b|\bbenefits?\b|\bunblocks?\b|\breduces?\b)").unwrap()
-});
-
-/// Whether a note says why the work matters (GFD wants every shipping item to).
-pub fn states_value(body: &str) -> bool {
-    VALUE.is_match(body)
-}
-
 pub fn key(seed_id: &str, text: &str) -> String {
     let words: String = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     format!("{seed_id}:{}", &text::content_hash(&words)[..12])

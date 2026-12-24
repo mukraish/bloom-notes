@@ -50,7 +50,7 @@ function Body({ text, go }: { text: string; go: (id: string) => void }) {
 }
 
 const PATH = [
-  { icon: "✍️", label: "Write", hint: "a note or the Scratchpad" },
+  { icon: "✍️", label: "Write", hint: "a new note, in any order" },
   { icon: "🌰", label: "Unsorted", hint: "waits to be sorted" },
   { icon: "🛏️", label: "Topic", hint: "named, tagged, filed" },
   { icon: "🌱", label: "To-dos", hint: "to-dos grow" },
@@ -143,7 +143,7 @@ export function GuideView({ topic, onTopic, onDone }: { topic?: string; onTopic:
         </div>
         {firstTime && t.id === "welcome" && (
           <p className="muted small-text guide-later">
-            You can come back any time: <strong>Help → Bloom Help</strong>, or search for a topic in the Help menu or with ⌘O.{" "}
+            You can come back any time: <strong>Help → Bloom Help</strong>, or search for a topic in the Help menu or in Search (⌘O).{" "}
             <button className="link-button" onClick={onDone}>
               Skip for now
             </button>

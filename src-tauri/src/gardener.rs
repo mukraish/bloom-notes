@@ -14,7 +14,8 @@ use crate::{secrets, sync, text};
 use chrono::Utc;
 use serde_json::{json, Value};
 use crate::strategy::Strategy;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -595,7 +596,7 @@ fn parse_placement(v: &Value, beds: &[(String, String, BedMeta)], needs_bed: boo
     }
     // Only an area (or a generic name): name the bed after the seed.
     if slug.is_empty() || is_generic(&slug) || slug == plot {
-        title = clean_title(&seed_title.split_whitespace().take(4).collect::<Vec<_>>().join(" "), &area);
+        title = clean_title(&seed_title.split_whitespace().take(3).collect::<Vec<_>>().join(" "), &area);
         slug = text::slugify(&title);
     }
     if slug.is_empty() || plot.is_empty() || is_generic(&slug) || is_generic(&plot) {
@@ -618,6 +619,12 @@ fn clean_title(raw: &str, area: &str) -> String {
     if !area.is_empty() && lower.starts_with(&format!("{area} ")) {
         t = t[area.len()..].trim_start_matches([' ', '-', '/', '·']).trim();
     }
+    // "GovCloud and": a name cut short ends on a word that leads nowhere.
+    let mut words: Vec<&str> = t.split_whitespace().collect();
+    while words.last().is_some_and(|w| matches!(w.to_lowercase().trim_end_matches([',', ':', ';']), "and" | "&" | "or" | "of" | "the" | "a" | "an" | "with" | "for" | "to" | "in" | "on" | "at" | "by" | "from" | "-" | "/" | "·")) {
+        words.pop();
+    }
+    let t = words.join(" ");
     let mut c = t.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
@@ -626,7 +633,7 @@ fn clean_title(raw: &str, area: &str) -> String {
 }
 
 /// The Gardener's title for a seed, tidied; `None` if it gave nothing usable.
-fn parse_title(v: &Value) -> Option<String> {
+pub(crate) fn parse_title(v: &Value) -> Option<String> {
     let t = v["title"].as_str()?.trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#').trim();
     let t = t.trim_end_matches(['.', '!', ':', ';', ',']).trim();
     if t.chars().count() < 3 || is_generic(&text::slugify(t)) {
@@ -641,7 +648,7 @@ fn parse_title(v: &Value) -> Option<String> {
 
 /// Names that say what a note looks like, not what it's about.
 fn is_generic(slug: &str) -> bool {
-    matches!(slug, "notes" | "note" | "scratch-pad" | "scratchpad" | "scratch" | "misc" | "miscellaneous" | "general" | "random" | "other" | "untitled" | "seed" | "seeds" | "none" | "new")
+    matches!(slug, "to-dos" | "todos" | "to-do" | "todo" | "action-items" | "next-steps" | "open-questions" | "questions" | "decisions" | "meeting-notes" | "notes" | "note" | "scratch-pad" | "scratchpad" | "scratch" | "misc" | "miscellaneous" | "general" | "random" | "other" | "untitled" | "seed" | "seeds" | "none" | "new")
 }
 
 fn parse_markers(v: &Value) -> Vec<String> {
@@ -801,16 +808,21 @@ pub fn scratch_chunks(pad: &str) -> Vec<String> {
 }
 
 /// Suggests where each piece of the scratchpad belongs.
-pub async fn suggest_routes(app: &App, pad: &str) -> Result<Vec<Route>> {
+/// `from` is the note the text comes from: never suggested as a place for
+/// its own pieces, and when the Gardener may not read it (a private note with
+/// an online AI) it's sorted without the Gardener.
+pub async fn suggest_routes(app: &App, pad: &str, from: Option<&str>) -> Result<Vec<Route>> {
     let a = app.almanac();
     let o = ollama(app);
-    let llm = check(app).await.ok;
-    let beds = {
+    let readable = from.and_then(|id| app.load(id).ok()).is_none_or(|s| app.may_read(&s));
+    let llm = readable && check(app).await.ok;
+    let mut beds = {
         let garden = app.garden.lock().unwrap_or_else(|p| p.into_inner());
         app.beds_with_meta(&garden)?
     };
     let mut out = vec![];
-    for chunk in scratch_chunks(pad).into_iter().take(15) {
+    // The note's own to-dos, decisions and questions stay with it.
+    for chunk in scratch_chunks(pad).into_iter().filter(|c| !summary_list(c)).take(15) {
         let near = if llm {
             match o.embed(&a.embed_model, &chunk).await {
                 Ok(v) => app.index.lock().unwrap_or_else(|p| p.into_inner()).nearest(&v, 4, 0.5)?,
@@ -820,7 +832,7 @@ pub async fn suggest_routes(app: &App, pad: &str) -> Result<Vec<Route>> {
             let words: String = text::plain_text(&chunk).split_whitespace().filter(|w| w.len() > 3).take(6).collect::<Vec<_>>().join(" ");
             app.index.lock().unwrap_or_else(|p| p.into_inner()).search(&words, 4)?.into_iter().map(|h| crate::model::Vine { id: h.id, title: h.title, bed: h.bed, score: 0.6 }).collect()
         };
-        let candidates: Vec<RouteCandidate> = near.iter().map(|v| RouteCandidate { id: v.id.clone(), title: v.title.clone(), score: v.score }).collect();
+        let candidates: Vec<RouteCandidate> = near.iter().filter(|v| Some(v.id.as_str()) != from).map(|v| RouteCandidate { id: v.id.clone(), title: v.title.clone(), score: v.score }).collect();
         let route = if llm {
             match route_by_llm(app, &o, a.model(Task::Quick), &chunk, &candidates, &beds).await {
                 Ok(r) => r,
@@ -832,9 +844,72 @@ pub async fn suggest_routes(app: &App, pad: &str) -> Result<Vec<Route>> {
         } else {
             route_by_hand(&chunk, candidates)
         };
+        // The next piece sees the topics this one proposed, so one subject gets one topic.
+        if route.new_bed {
+            if let (Some(p), Some(b), Some(t)) = (&route.plot, &route.bed, &route.bed_title) {
+                if !beds.iter().any(|(bp, bb, _)| bp == p && bb == b) {
+                    beds.push((p.clone(), b.clone(), BedMeta { title: t.clone(), ..Default::default() }));
+                }
+            }
+        }
         out.push(route);
     }
-    Ok(out)
+    let roster = app.roster();
+    Ok(settle_routes(out, |name| roster.resolve(name.trim_start_matches('@'), None).is_some()))
+}
+
+/// The lists Tidy puts at the top of a note ("## To-dos", "## Decisions",
+/// "## Open questions"): they're about the whole note, so they stay in it.
+fn summary_list(chunk: &str) -> bool {
+    let head = chunk.lines().next().unwrap_or("").trim();
+    head.starts_with('#') && matches!(text::slugify(head.trim_start_matches('#').trim()).as_str(), "to-dos" | "todos" | "to-do" | "decisions" | "open-questions" | "questions" | "action-items" | "next-steps")
+}
+
+/// At most this many new topics from one note: a garden of few beds.
+const MAX_NEW_TOPICS: usize = 3;
+
+/// Pieces made sensible as a whole. A person isn't a topic (they have their
+/// own page); pieces bound for the same topic become one note there; and one
+/// note starts at most a few new topics, the biggest subjects, the rest
+/// staying in Unsorted for the Gardener.
+fn settle_routes(routes: Vec<Route>, is_person: impl Fn(&str) -> bool) -> Vec<Route> {
+    let unsorted = |r: &mut Route, why: &str| {
+        r.plot = None;
+        r.bed = None;
+        r.bed_title = None;
+        r.new_bed = false;
+        r.reason = why.to_string();
+    };
+    let mut out: Vec<Route> = vec![];
+    for mut r in routes {
+        let mentioned = |t: &str| r.chunk.to_lowercase().contains(&format!("@{}", t.to_lowercase()));
+        if r.action == "new" && r.new_bed && r.bed_title.as_deref().is_some_and(|t| is_person(t) || mentioned(t)) {
+            let who = r.bed_title.clone().unwrap_or_default();
+            unsorted(&mut r, &format!("About {who}: a person has their own page, not a topic. It stays in Unsorted, linked to them."));
+        }
+        let same = (r.action == "new" && r.bed.is_some())
+            .then(|| out.iter().position(|o| o.action == "new" && o.plot == r.plot && o.bed == r.bed))
+            .flatten();
+        match same {
+            Some(i) => {
+                let o = &mut out[i];
+                if o.parts.is_empty() {
+                    o.parts.push(o.chunk.clone());
+                }
+                o.parts.extend(if r.parts.is_empty() { vec![r.chunk.clone()] } else { r.parts.clone() });
+                o.chunk = format!("{}\n\n{}", o.chunk, r.chunk);
+                o.formatted = format!("{}\n\n{}", o.formatted, r.formatted);
+            }
+            None => out.push(r),
+        }
+    }
+    // The biggest new subjects keep their topics.
+    let mut fresh: Vec<(usize, usize)> = out.iter().enumerate().filter(|(_, r)| r.action == "new" && r.new_bed).map(|(i, r)| (i, r.formatted.len())).collect();
+    fresh.sort_by_key(|a| std::cmp::Reverse(a.1));
+    for (i, _) in fresh.into_iter().skip(MAX_NEW_TOPICS) {
+        unsorted(&mut out[i], "A smaller subject: it stays in Unsorted rather than starting yet another topic.");
+    }
+    out
 }
 
 fn first_words(chunk: &str, n: usize) -> String {
@@ -896,14 +971,13 @@ async fn route_by_llm(app: &App, o: &Ollama, model: &str, chunk: &str, candidate
          Return:\n\
          - choice: the number of the seed this piece adds to, only if it's clearly about the same thing; 0 if it should be a new seed.\n\
          - reason: one short sentence on why.\n\
-         - formatted: the piece rewritten as tidy notes in Markdown, in the author's own words and shorthand. {} \
-           Fix obvious typos. Add nothing that isn't there.\n\
+         - formatted: the piece as tidy notes in Markdown, in the author's own words and shorthand: short bullets, its own \
+           structure kept. Fix obvious typos. Add nothing that isn't there: no labels, sections or fields the piece doesn't have.\n\
          - title: for a new seed, 2 to 7 words on what it's about as a whole.\n\
-         - bed: for a new seed, copy an existing bed's name if it's the same subject; otherwise its subject in 1 to 3 words (never a kind of note like Meetings or Ideas).\n\
+         - bed: for a new seed, copy an existing bed's name if it's the same subject; otherwise its subject in 1 to 3 words: a project, system or goal that lasts. Never a person's name and never a kind of note like Meetings or Ideas.\n\
          - area: for a new seed, which part of the garden:\n{parts}",
         chrono::Local::now().format("%Y-%m-%d (%A)"),
         guide.name,
-        guide.format_rules,
     );
     let area_names: Vec<&str> = guide.buckets.iter().map(|b| b.title).collect();
     let schema = json!({
@@ -922,8 +996,43 @@ async fn route_by_llm(app: &App, o: &Ollama, model: &str, chunk: &str, candidate
     Ok(read_route(&v, chunk, candidates, &seeds, beds))
 }
 
+/// Labels the model filled with nothing ("**Value:** ?", "Later: --",
+/// "Owner: TBD", or "Done when:" with nothing under it) taken out: a line
+/// that says it doesn't know says nothing. A line you wrote yourself stays.
+fn without_blanks(formatted: &str, chunk: &str) -> String {
+    // "Label:" (bold or not, maybe a bullet), then nothing or a stand-in for nothing.
+    static BLANK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*(?:[-*]\s+)?(?:\*\*|__)?\p{L}[\p{L} /']{0,24}:(?:\*\*|__)?\s*(?:\*\*|__)?(?P<v>\?+|-+|—|–|n/?a|tbd|tbc|unknown|none|not stated|not specified|unclear|\(none\)|\(unknown\)|\.\.\.|…)?(?:\*\*|__)?\s*$").unwrap()
+    });
+    let yours: BTreeSet<String> = chunk.lines().map(|l| l.trim().to_lowercase()).collect();
+    let lines: Vec<&str> = formatted.lines().collect();
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| {
+            let Some(c) = BLANK.captures(line) else { return true };
+            if yours.contains(&line.trim().to_lowercase()) {
+                return true;
+            }
+            if c.name("v").is_some() {
+                return false;
+            }
+            // An empty label is a heading when a list follows it ("Later:" then "- polish").
+            lines.get(i + 1).is_some_and(|n| {
+                let n = n.trim_start();
+                n.starts_with("- ") || n.starts_with("* ")
+            })
+        })
+        .map(|(_, l)| *l)
+        .collect();
+    let text = kept.join("\n");
+    let text = text.trim();
+    if text.is_empty() { chunk.to_string() } else { text.to_string() }
+}
+
 fn read_route(v: &Value, chunk: &str, candidates: &[RouteCandidate], seeds: &[Seed], beds: &[(String, String, BedMeta)]) -> Route {
-    let formatted = v["formatted"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or(chunk).to_string();
+    let formatted = v["formatted"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or(chunk);
+    let formatted = without_blanks(formatted, chunk);
     let reason = v["reason"].as_str().unwrap_or("").trim().to_string();
     let title = parse_title(v).unwrap_or_else(|| first_words(chunk, 7));
     let choice = v["choice"].as_i64().unwrap_or(0);
@@ -1264,11 +1373,61 @@ mod tests {
         assert_eq!(r.formatted, "call dentist", "falls back to what you wrote");
         assert_eq!(route_by_hand("lunch w/ sam", vec![]).action, "new");
     }
+    fn piece(chunk: &str, plot: &str, bed: &str, title: &str, new_bed: bool) -> Route {
+        Route {
+            chunk: chunk.into(), formatted: chunk.into(), action: "new".into(), seed_id: None, seed_title: None, title: chunk.into(),
+            plot: Some(plot.into()), bed: Some(bed.into()), bed_title: Some(title.into()), new_bed, reason: String::new(), candidates: vec![], parts: vec![],
+        }
+    }
+
+    #[test]
+    fn one_meeting_makes_few_real_topics() {
+        let routes = vec![
+            piece("## GovCloud\n- Snowflake in GovCloud", "work", "govcloud", "GovCloud", true),
+            piece("## People\n- @Matt runs data", "work", "matt", "Matt", true),
+            piece("## Illuminate\n- US people required", "work", "govcloud", "GovCloud", true),
+            piece("## Omni\n- BI layer, $60k a year for the platform", "work", "omni", "Omni", true),
+            piece("## Salesforce\n- start again, a long story about why", "work", "salesforce", "Salesforce", true),
+            piece("## Linear\n- kanban", "work", "linear", "Linear", true),
+        ];
+        let got = settle_routes(routes, |n| n == "Dana");
+        // GovCloud's two pieces are one note; Matt is a person, not a topic.
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0].parts.len(), 2);
+        assert!(got[0].formatted.contains("Snowflake") && got[0].formatted.contains("US people"));
+        assert_eq!(got[1].bed, None);
+        assert!(got[1].reason.contains("person"));
+        // Three new topics at most: the smallest subject waits in Unsorted.
+        assert_eq!(got.iter().filter(|r| r.new_bed).count(), 3);
+        assert_eq!(got[4].bed, None, "{:?}", got[4].bed_title);
+    }
+
+    #[test]
+    fn labels_with_nothing_known_are_left_out() {
+        let made = "**Value:** ?\n- [ ] Ship the export\n**Done when:** \n\nLater: --";
+        assert_eq!(without_blanks(made, "ship the export"), "- [ ] Ship the export");
+        // What the note does say stays, and so does a label heading a list.
+        let good = "**Value:** saves support 5 hours a week\n- [ ] Ship the export\nLater:\n- dark mode";
+        assert_eq!(without_blanks(good, "ship the export"), good);
+        // A placeholder you typed yourself is yours to keep.
+        assert_eq!(without_blanks("Owner: TBD\n- call Sam", "Owner: TBD\ncall Sam"), "Owner: TBD\n- call Sam");
+    }
+
+    #[test]
+    fn a_meetings_lists_stay_and_names_dont_dangle() {
+        assert!(summary_list("## To-dos\n- [ ] call Sam"));
+        assert!(summary_list("## Open questions\n- remote?"));
+        assert!(!summary_list("## GovCloud\n- Snowflake"));
+        assert_eq!(clean_title("GovCloud and", ""), "GovCloud");
+        assert_eq!(clean_title("Data for the", ""), "Data");
+    }
+
 
     #[test]
     fn titles_come_tidied() {
         assert_eq!(parse_title(&json!({"title": "\"Q1 headcount ask for Sarah.\""})).as_deref(), Some("Q1 headcount ask for Sarah"));
         assert_eq!(parse_title(&json!({"title": "Notes"})), None);
+        assert_eq!(parse_title(&json!({"title": "To-dos"})), None);
         assert_eq!(parse_title(&json!({"title": ""})), None);
         assert_eq!(parse_title(&json!({})), None);
     }

@@ -1,6 +1,7 @@
 // What you're on, what you've set aside, and what went quiet: the control that
 // says which, the way back into something idle, and "What's next?".
 
+import { PrivateMark } from "./PrivateMark";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { weakWriter } from "../lib/models";
@@ -183,7 +184,7 @@ function Links({ title, notes, onOpen }: { title: string; notes: { id: string; t
         <span key={n.id}>
           {i > 0 && " · "}
           <button className="link-button" onClick={() => onOpen(n.id)}>
-            {n.title || "Untitled"}
+            <PrivateMark id={n.id} />{n.title || "Untitled"}
           </button>
         </span>
       ))}
@@ -211,7 +212,7 @@ export function WorkingOn({ attention, onOpen, onTopic, onToggle }: { attention:
                 <div className="working-notes">
                   {t.top.map((n) => (
                     <button key={n.id} className="chip-button" onClick={() => onOpen(n.id)}>
-                      {n.title || "Untitled"}
+                      <PrivateMark id={n.id} />{n.title || "Untitled"}
                     </button>
                   ))}
                 </div>
@@ -228,7 +229,7 @@ export function WorkingOn({ attention, onOpen, onTopic, onToggle }: { attention:
             <span key={n.id}>
               {i > 0 && " · "}
               <button className="link-button" onClick={() => onOpen(n.id)}>
-                {n.title || "Untitled"}
+                <PrivateMark id={n.id} />{n.title || "Untitled"}
               </button>
             </span>
           ))}
@@ -241,7 +242,10 @@ export function WorkingOn({ attention, onOpen, onTopic, onToggle }: { attention:
 /** The topics to lead with: the ones you chose, then the ones you keep opening. */
 export function workingOn(a: Attention): TopicLook[] {
   const chosen = a.topics.filter((t) => t.standing === "focus");
-  return [...chosen, ...a.topics.filter((t) => t.drawn)].slice(0, Math.max(4, chosen.length));
+  const shown = [...chosen, ...a.topics.filter((t) => t.drawn && t.standing !== "focus")].slice(0, Math.max(4, chosen.length));
+  // A to Z, the ones you chose first: rows don't trade places as you work.
+  const az = (x: TopicLook, y: TopicLook) => x.title.localeCompare(y.title, undefined, { sensitivity: "base" });
+  return [...shown.filter((t) => t.standing === "focus").sort(az), ...shown.filter((t) => t.standing !== "focus").sort(az)];
 }
 
 /** To-dos as plain lines; the note each is from opens from its text. */

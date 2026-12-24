@@ -25,6 +25,7 @@ import { EMOJI } from "./emoji";
 import { DEADLINE, resolveDateWord, resolveDeadline, relativeDateLabel } from "./dates";
 import { SLASH_COMMANDS } from "./slashCommands";
 import { WikiLinks } from "./wikilinks";
+import { AskMarksExtension } from "./askMarks";
 
 export interface SeedbedOptions {
   /** Slack habit: `*text*` means bold (and `_text_` means italic). */
@@ -402,6 +403,6 @@ export function seedbedExtensions(opts: SeedbedOptions & { headless?: boolean })
     DateNode,
     EmojiShortcodes,
     SlashCommands,
-    ...(opts.headless ? [] : [WikiLinks]),
+    ...(opts.headless ? [] : [WikiLinks, AskMarksExtension]),
   ];
 }

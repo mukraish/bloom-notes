@@ -64,7 +64,7 @@ New here? Read [How a note grows](#lifecycle) and [Why garden names?](#names) fi
     keywords: "lifecycle transition stages flow sorted unsorted move journey",
     body: `A note moves through the garden on its own, and you can move it at any step.
 
-- **1. Written.** You write a note (⌘N), or dump thoughts in the [Scratchpad](#seedbed). If a meeting is on your calendar, the note is filed with that meeting.
+- **1. Written.** You write a note (⌘N): tidy, or a brain dump in any order. It waits in [Unsorted](#seedbed) until it's sorted. If a meeting is on your calendar, the note is filed with that meeting.
 - **2. Unsorted.** New notes wait in Unsorted in the sidebar until the Gardener reads them, a couple of minutes after you stop typing.
 - **3. Sorted into a topic.** The Gardener names the note, tags it and files it in a [topic](#beds) inside a field, if one fits. If none does, it waits in Unsorted; once a few are waiting, Today offers to suggest new topics, which you approve. Meeting notes go straight to that meeting's or person's topic.
 - **4. Growing.** As you add to it and tick off its [to-dos](#sprouts), the plant grows in the [Garden view](#garden): it buds when half its to-dos are done and blooms when all are.
@@ -92,12 +92,12 @@ A note with no topic is in [Unsorted](#seedbed). Once sorted, it lives in a [top
   {
     id: "seedbed",
     icon: "📝",
-    title: "Unsorted and Scratchpad",
-    question: "What is Unsorted? What is the scratchpad?",
-    keywords: "seedbed unsorted inbox scratch dump capture brain",
+    title: "Unsorted and sorting a note",
+    question: "What is Unsorted? How do I sort a note into the garden?",
+    keywords: "seedbed unsorted inbox scratch scratchpad dump capture brain sort split plant",
     body: `**Unsorted** holds notes the Gardener hasn't filed yet. It's in the sidebar, and it empties itself as the Gardener works.
 
-The **Scratchpad** is for writing anything in any order: a brain dump, a call, a list. When you're done, the Gardener splits it into pieces, tidies each one, and suggests where it belongs: an existing note, a new note in a topic, or a new topic. You review the plan and accept it.
+A **new note** (⌘N) starts in Unsorted, and you can write anything in any order: a brain dump, a call, a list. When you're done, press **🌱 Sort into the garden** at the top of the note. The Gardener splits it into pieces, tidies each one, and suggests where it belongs: an existing note, a new note in a topic, or a new topic. You review the plan and accept it. Planted pieces leave the note; a note that all goes to one place just moves there. **✨ Tidy** first if it's messy: it asks about anything unclear, then organizes it.
 
 A new note you leave without writing anything isn't kept. Starting from a **template** opens a short form first: each blank is a field, with the Gardener's suggestions (✨) taken from the meeting and your last notes in that topic. Change what you like and add it to the note. You can keep typing in the note the whole time. A template added without filling anything in is a **draft** (listed under Drafts) until you choose **Save note**: it's kept safe on disk, but the Gardener won't sort or tidy it before then.`,
   },
@@ -244,7 +244,7 @@ Each card lets you turn the item into a to-do, note the ticket it became, snooze
 
 **Tags** (#hiring) cut across topics: a tag page collects every note with it, wherever it's filed.
 
-**1:1s are conversations, not projects**, so Bloom doesn't ask them for a value or a next action. Open a 1:1 note and choose **🗣 Talking points**: the Gardener drafts them from what you've finished, your work that involves the person, tickets between you and questions left open last time. **🔁 Follow-ups** lists what to check on: open asks either way, quiet threads and overdue items, each linked to the note it came from.
+**1:1s are conversations**. Open a 1:1 note and choose **🗣 Talking points**: the Gardener drafts them from what you've finished, your work that involves the person, tickets between you and questions left open last time. **🔁 Follow-ups** lists what to check on: open asks either way, quiet threads and overdue items, each linked to the note it came from.
 
 To prepare ahead, open the person on **People** and choose **🗣 Prepare a 1:1**. Bloom starts a new 1:1 note, filed with your earlier ones, already filled in with how things are going for them, what they've been working on, issues that came up, talking points and follow-ups, with room left for their topics and yours.
 
@@ -386,7 +386,7 @@ Your 1:1s are never used for these: what's said there isn't for the team.`,
 
 Ask a question instead, such as "what did we decide about the cutover?", and the Gardener answers from your notes with numbered links to its sources. Your recent searches are kept at the top.
 
-To jump to a note by name, use **Open a note** (⌘O).
+With nothing typed, Search lists the notes you keep coming back to, your recent searches, then **every note, newest first**, to browse. ⌘O opens it too. Type a question like "what is unsorted?" and Bloom's own help shows as well.
 
 **🌿 Ask** (in the sidebar) is for longer conversations: about all your notes, one topic, one person or one tag. Type any question, or start from one grouped by what you need: plan ahead (friction next year, risks, recurring problems), show value (wins, savings), people, and ideas. Answers cite the notes they read and say what's the Gardener's own guess. Below each answer, Bloom shows each point next to the line it came from. You can follow up, pin, rename or delete a conversation, or save an answer as a note.
 
@@ -407,12 +407,12 @@ In a note, **Ask the Gardener** has a box for any question about that note, a fe
 - \`*bold*\` or \`**bold**\`, \`_italic_\`, \`# \` for a heading, \`- \` for a list, \`[] \` for a to-do.
 - \`@\` a person, \`#\` a tag or topic, \`[[\` another note, a Jira key, or a date word like "next fri".
 - \`/\` opens commands: /1on1, /meeting, /to-do, /report…
-- **⌘N** new note, **⌘O** open a note, **⌘P** commands, **⌘⇧F** Search, **⌘,** Settings, **⌘[ ⌘]** back and forward.
+- **⌘N** new note, **⌘O** find a note, **⌘P** commands, **⌘⇧F** Search, **⌘,** Settings, **⌘[ ⌘]** back and forward.
 - **⌘⇧Space** anywhere on your Mac: quick capture.
 
 **Hover** a person to see their role, when you last met and what's open between you; hover a [[link]] to read the start of that note without leaving yours.
 
-**✨ Tidy** (/tidy, or the button on the Scratchpad) fixes spelling, grammar and punctuation. You see every change, word by word, and nothing changes until you choose **Accept fixes**. Your words, links, people and code stay as they are.
+**✨ Tidy** (/tidy, or the button at the top of the note) reads the whole note as one meeting and writes it again: grouped by subject, repeats merged, the final version kept where something changed, and to-dos, decisions and open questions pulled to the top. First it shows your note with anything unclear underlined in red (\"what he needs\": who?); click one to answer, from likely answers or in your own words. You see it beside what you wrote, with what it did and anything it left out, and nothing changes until you choose **Use this**. ⌘Z puts yours back.
 
 **🧠 Recall**: while you write, the Gardener may show one line from an older note about the same person, ticket or topic, such as a decision you made last month. **Link it** links it; **Dismiss** and it won't show that one again.`,
   },

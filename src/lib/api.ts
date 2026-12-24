@@ -2,7 +2,7 @@
 // through Tauri's `invoke`. In a plain browser (`npm run dev`) it falls back to
 // an in-memory mock garden, so the UI can be worked on without the backend.
 
-import type { PeopleScan, SharePlan, SharedCopy, ImportReport,
+import type { CleanedUp, CleanUpAnswer, CleanUpAsk, PeopleScan, SharePlan, SharedCopy, ImportReport,
   KeepBoard,
   LinkPreview,
   KeepPatch,
@@ -52,6 +52,7 @@ import type { PeopleScan, SharePlan, SharedCopy, ImportReport,
   OrganizeJob,
   Practice,
   ModelInfo,
+  OllamaFound,
   SpeedTest,
   Backlinks,
   TitleEntry,
@@ -71,7 +72,7 @@ import type { PeopleScan, SharePlan, SharedCopy, ImportReport,
   NoteTool,
   ToolResult,
   Thread,
-  ThreadAction, About, Conversation, ConversationSummary, Inbox } from "./types";
+  ThreadAction, About, Conversation, ConversationSummary, Inbox, ImageSeen } from "./types";
 import { mockBackend } from "./mock";
 
 export const inTauri =
@@ -157,6 +158,10 @@ export const api = {
   pruneSplit: (id: string) => call<Seed[]>("prune_split", { id }).then((seeds) => seeds.map(withSoil)),
   saveAttachment: (name: string, data: string) => call<string>("save_attachment", { name, data }),
   openAttachment: (path: string) => call<void>("open_attachment", { path }),
+  /** A picture's words and what it shows: read once (or `again`), then kept beside it. */
+  seeImage: (path: string, again = false) => call<ImageSeen>("see_image", { path, again }),
+  imageSeen: (path: string) => call<ImageSeen | null>("image_seen", { path }),
+  correctImage: (path: string, text: string, description: string) => call<ImageSeen>("correct_image", { path, text, description }),
   gardenRoot: () => call<string>("garden_root"),
   askGarden: (question: string) => call<Answer>("ask_garden", { question }),
   /** Ask in a conversation (id), or start one about `about`. Saved either way. */
@@ -174,7 +179,8 @@ export const api = {
   workflows: () => call<Workflows>("workflows"),
   writeReport: (kind: string, scope: Scope) => call<Seed>("write_report", { kind, scope }),
   recall: (id: string, recent: string, skip: string[]) => call<RecallCard[]>("recall", { id, recent, skip }),
-  tidy: (markdown: string) => call<string>("tidy", { markdown }),
+  cleanUp: (markdown: string, answers: CleanUpAnswer[] = []) => call<CleanedUp>("clean_up", { markdown, answers }),
+  tidyQuestions: (markdown: string) => call<CleanUpAsk[]>("tidy_questions", { markdown }),
   prepareOneOnOne: (farmer: string) => call<Seed>("prepare_one_on_one", { farmer }),
   noteContext: (id: string) => call<NoteContext>("note_context", { id }),
   noteTool: (seedId: string, tool: NoteTool, focus?: string) => call<ToolResult>("note_tool", { seedId, tool, focus: focus ?? null }),
@@ -191,6 +197,8 @@ export const api = {
   theme: (slug: string) => call<ThemePage>("theme", { slug }),
   strategies: () => call<StrategyGuide[]>("strategies"),
   ollamaModels: (url?: string) => call<ModelInfo[]>("ollama_models", { url: url ?? null }),
+  /** Every Ollama on your network, this Mac's included. */
+  findOllama: () => call<OllamaFound[]>("find_ollama"),
   cloudModels: (provider: string, url?: string, key?: string) => call<CloudModel[]>("cloud_models", { provider, url: url ?? null, key: key || null }),
   recapData: () => call<RecapData>("recap_data"),
   dayBrief: () => call<DayBrief>("day_brief"),
@@ -273,10 +281,10 @@ export const api = {
   insights: () => call<Insights>("insights"),
   mergeBeds: (plot: string, bed: string, intoPlot: string, intoBed: string) =>
     call<number>("merge_beds", { plot, bed, intoPlot, intoBed }),
-  getScratchpad: () => call<string>("get_scratchpad"),
-  saveScratchpad: (text: string) => call<void>("save_scratchpad", { text }),
-  suggestRoutes: (text: string) => call<Route[]>("suggest_routes", { text }),
-  applyRoutes: (routes: Route[]) => call<Seed[]>("apply_routes", { routes }),
+  /** Where each piece of a note belongs; `from` is the note, left out of its own suggestions. */
+  suggestRoutes: (text: string, from: string) => call<Route[]>("suggest_routes", { text, from }),
+  /** Plants the pieces and takes them off the note `from`. */
+  applyRoutes: (routes: Route[], from: string) => call<Seed[]>("apply_routes", { routes, from }),
   mulchSeeds: (ids: string[], mulched: boolean) => call<void>("mulch_seeds", { ids, mulched }),
   graftSeed: (from: string, into: string) => seedCall("graft_seed", { from, into }),
   pruneBloomed: (id: string) => seedCall("prune_bloomed", { id }),

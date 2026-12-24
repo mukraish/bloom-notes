@@ -1,6 +1,6 @@
-// Tips, templates and gentle nudges while you write, shaped by the note-taking
-// strategy you chose in the Almanac: GFD asks for the value and the next
-// action, Zettelkasten for one idea per note, PARA for which project, and so on.
+// Tips, templates and gentle nudges while you write. The nudges are the same
+// whatever way you organize: the organizing style decides where notes go,
+// never what a note should have in it. Its templates are there if you want them.
 
 import { useEffect, useMemo, useState } from "react";
 import type { Editor } from "@tiptap/core";
@@ -44,12 +44,12 @@ export function looksLikePractice(body: string, hasMeeting: boolean): boolean {
   return points >= 3 && words >= 25 && advice;
 }
 
-/** What a note seems to be missing, for this strategy. Exported for tests. */
-export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean, kind: NoteContext["kind"] = "note", who?: string): Nudge[] {
+/** What a note seems to be missing: the same in every organizing style. Exported for tests. */
+export function nudgesFor(body: string, hasMeeting: boolean, kind: NoteContext["kind"] = "note", who?: string): Nudge[] {
   const words = body.replace(/[#*_`>[\]()-]/g, " ").split(/\s+/).filter(Boolean).length;
   const hasTodo = /^\s*[-*+] \[ \]/m.test(body);
   const out: Nudge[] = [];
-  // A 1:1 is a conversation: it gets talking points and follow-ups, not a value or a next action.
+  // A 1:1 is a conversation: it gets talking points and follow-ups.
   const conversation = kind === "one-on-one" || kind === "meeting";
   if (kind === "one-on-one" && !/^#+\s*(talking points|what I'm working on|how things are going)/im.test(body)) {
     out.push({ id: "talking", text: `Talking points${who ? ` for ${who}` : ""}: from your work together, open asks either way, and last time.`, tool: "talking" });
@@ -59,15 +59,6 @@ export function nudgesFor(body: string, strategy: Strategy, hasMeeting: boolean,
     out.push({ id: "followups", text: "Anything to follow up on from before? The Gardener can list what's still open.", tool: "followups" });
   }
   if (conversation) return [...out, ...meetingNudges(body, hasMeeting || kind === "meeting", kind, hasTodo, words)];
-  if (strategy === "gfd" && !/(\bvalue\b|\bimpact\b|\bsaves?\b|\bsavings\b|\bcustomers?\b|\brevenue\b|\bso that\b|\bbenefits?\b|\$\d)/i.test(body)) {
-    out.push({ id: "value", text: "No value stated yet. Who benefits, and how? If no one can say, park it.", action: { label: "Add Value:", markdown: "**Value:** ", at: "start" } });
-  }
-  if ((strategy === "gfd" || strategy === "para") && !hasTodo) {
-    out.push({ id: "next", text: "No next action. What's the very next step?", action: { label: "Add a next action", markdown: "- [ ] ", at: "end" } });
-  }
-  if (strategy === "zettelkasten" && ((body.match(/^#+ /gm) ?? []).length >= 3 || words > 300)) {
-    out.push({ id: "split", text: "This holds several ideas or runs long. One idea per note links better: consider splitting it." });
-  }
   out.push(...meetingNudges(body, hasMeeting, kind, hasTodo, words));
   return out;
 }
@@ -100,9 +91,9 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
 
   const nudges = useMemo(() => {
     if (!info) return [];
-    const out: Nudge[] = practice ? [] : nudgesFor(body, info.strategy, hasMeeting, kind, who);
+    const out: Nudge[] = practice ? [] : nudgesFor(body, hasMeeting, kind, who);
     if (!practice && onPractice && kind === "note" && looksLikePractice(body, hasMeeting)) {
-      out.unshift({ id: "practice", text: "This reads like something to keep practicing. Have its points come back on Today, spaced out?", practice: true });
+      out.unshift({ id: "practice", text: "These look like tips or lessons you want to remember. Bloom can remind you of them: one point at a time shows up on your Today page every few days, less often as you get it.", practice: true });
     }
     return out.filter((n) => !hidden.has(n.id));
   }, [body, info, hasMeeting, hidden, practice, onPractice, kind, who]);
@@ -150,7 +141,7 @@ export function NoteHelper({ body, editor, hasMeeting, practice = false, onPract
           <span className="row-actions">
             {n.practice && onPractice && (
               <button className="ghost small" onClick={onPractice}>
-                🔁 Practice it
+                🔁 Remind me of these
               </button>
             )}
             {n.tool && (

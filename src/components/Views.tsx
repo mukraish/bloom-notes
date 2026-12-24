@@ -1,5 +1,6 @@
 // Full-page views other than the editor: Today, a Bed, Sprouts and plain lists.
 
+import { PrivateMark } from "./PrivateMark";
 import { focusText } from "../lib/wrapup";
 import { PracticeCard } from "./Practice";
 import { useEffect, useRef, useState } from "react";
@@ -316,7 +317,7 @@ export function TodayView(props: {
           <div className="recent-rows">
             {recent.map((n) => (
               <button key={n.id} className="nav-row" onClick={() => props.onOpen(n.id)}>
-                <span className="ellipsis">{n.title || "Untitled"}</span>
+                <span className="ellipsis"><PrivateMark id={n.id} />{n.title || "Untitled"}</span>
                 <span className="muted small-text">{formatDay(n.updated)}</span>
               </button>
             ))}

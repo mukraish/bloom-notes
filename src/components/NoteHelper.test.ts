@@ -4,15 +4,14 @@ import { looksLikePractice, nudgesFor } from "./NoteHelper";
 const long = (s: string) => `${s} ${"word ".repeat(30)}`;
 
 describe("note nudges", () => {
-  it("asks GFD notes for the value and a next action", () => {
-    expect(nudgesFor(long("migrate the token service"), "gfd", false).map((n) => n.id)).toEqual(["value", "next"]);
-    expect(nudgesFor(long("**Value:** saves on-call 4h/wk\n- [ ] draft plan"), "gfd", false)).toEqual([]);
+  it("never asks a note for a value or a next action: how you write is yours", () => {
+    expect(nudgesFor(long("migrate the token service"), false)).toEqual([]);
   });
-  it("asks meeting notes for decisions and action items, whatever the strategy", () => {
-    expect(nudgesFor(long("talked about the roadmap"), "topics", true).map((n) => n.id)).toEqual(["decisions", "actions"]);
+  it("asks meeting notes for decisions and action items, the same in every style", () => {
+    expect(nudgesFor(long("talked about the roadmap"), true).map((n) => n.id)).toEqual(["decisions", "actions"]);
   });
   it("leaves short notes alone", () => {
-    expect(nudgesFor("call dentist", "gfd", true)).toEqual([]);
+    expect(nudgesFor("call dentist", true)).toEqual([]);
   });
 });
 
@@ -29,23 +28,23 @@ describe("nudges by kind of note", () => {
   const long = "Talked about the migration and how the team is doing with the new on-call rotation, plus hiring for the platform team and the budget for next year.";
   it("a 1:1 gets talking points, never value or a next action", async () => {
     const { nudgesFor } = await import("./NoteHelper");
-    const ids = nudgesFor(long, "gfd", true, "one-on-one", "Sarah").map((n) => n.id);
+    const ids = nudgesFor(long, true, "one-on-one", "Sarah").map((n) => n.id);
     expect(ids[0]).toBe("talking");
     expect(ids).not.toContain("value");
     expect(ids).not.toContain("next");
     expect(ids).not.toContain("actions");
   });
-  it("a project still asks for value and a next action", async () => {
+  it("a project isn't asked for a value or a next action either", async () => {
     const { nudgesFor } = await import("./NoteHelper");
-    const ids = nudgesFor(long, "gfd", false, "project").map((n) => n.id);
-    expect(ids).toContain("value");
-    expect(ids).toContain("next");
+    const ids = nudgesFor(long, false, "project").map((n) => n.id);
+    expect(ids).not.toContain("value");
+    expect(ids).not.toContain("next");
   });
 });
 
 describe("a prepared 1:1", () => {
   it("doesn't offer talking points it already has", () => {
     const body = "## Talking points with Dana\n- Thank them for the rollout and ask how the on-call change is landing with the team this week.";
-    expect(nudgesFor(body, "gfd", false, "one-on-one", "Dana").map((n) => n.id)).not.toContain("talking");
+    expect(nudgesFor(body, false, "one-on-one", "Dana").map((n) => n.id)).not.toContain("talking");
   });
 });

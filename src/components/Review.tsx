@@ -172,6 +172,7 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
                     if (typing.text.trim()) void act(t, typing.action, typing.text);
                   }}
                 >
+                  {typing.action === "todo" && <span className="muted small-text">New to-do in “{t.seed_title || "Untitled"}”:</span>}
                   <input
                     autoFocus
                     value={typing.text}
@@ -188,19 +189,18 @@ export function ReviewView({ mode, almanac, onOpenSeed, onChanged, notify }: Pro
               ) : (
                 <div className="thread-actions">
                   {thorns ? (
-                    <button className="small" onClick={() => setTyping({ key: t.key, action: "todo", text: `${push} ${t.text}`.slice(0, 140) })}>
-                      ✋ {push}…
+                    <button
+                      className="small"
+                      title={`Add a to-do to “${t.seed_title || "Untitled"}” so this gets dealt with. It starts as “${push} …”, and you can change the words before saving.`}
+                      onClick={() => setTyping({ key: t.key, action: "todo", text: `${push} ${/^[A-Z][a-z]/.test(t.text) && !/^[A-Z][a-z]+ [A-Z]/.test(t.text) ? t.text[0].toLowerCase() + t.text.slice(1) : t.text}`.slice(0, 140) })}
+                    >
+                      ◻️ Make it a to-do <span className="muted small-text">· {push.toLowerCase()}…</span>
                     </button>
                   ) : (
                     <>
                       {t.kind !== "structure" && t.kind !== "todo" && (
                         <button className="small" onClick={() => act(t, "todo")}>
                           ◻️ Make it a to-do
-                        </button>
-                      )}
-                      {t.kind === "structure" && strategy === "gfd" && t.key.includes(":next") && (
-                        <button className="small" onClick={() => setTyping({ key: t.key, action: "todo", text: "" })}>
-                          ➕ Add next action
                         </button>
                       )}
                       {t.kind === "structure" && strategy === "para" && t.key.includes(":archive") && (

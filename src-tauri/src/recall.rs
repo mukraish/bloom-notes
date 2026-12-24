@@ -5,8 +5,7 @@
 //! prefers tacos"). Shown as a card beside the note; nothing goes in unless
 //! you choose to link it.
 //!
-//! **Tidy**: spelling, grammar and punctuation only. Links, chips, code and
-//! the shape of the note are kept exactly; you see the changes and accept them.
+//! What Tidy (in cleanup.rs) shields from the model: links, chips and code.
 
 use crate::app::App;
 use crate::error::Result;
@@ -145,7 +144,7 @@ static KEEP: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 
 /// Text with what must not change swapped for numbered markers, and the originals.
-fn shield(md: &str) -> (String, Vec<String>) {
+pub(crate) fn shield(md: &str) -> (String, Vec<String>) {
     let mut kept = vec![];
     let mut out = String::new();
     let mut in_code = false;
@@ -174,49 +173,6 @@ fn shield(md: &str) -> (String, Vec<String>) {
     (out, kept)
 }
 
-fn unshield(text: &str, kept: &[String]) -> Option<String> {
-    let mut out = text.to_string();
-    for (i, k) in kept.iter().enumerate() {
-        let mark = format!("⟦{i}⟧");
-        if out.matches(&mark).count() != 1 {
-            return None;
-        }
-        out = out.replacen(&mark, k, 1);
-    }
-    Some(out)
-}
-
-/// Spelling, grammar and punctuation fixed; nothing else. Errors rather than
-/// return a version that lost a link, chip or line.
-pub async fn tidy(app: &App, md: &str) -> Result<String> {
-    if md.trim().is_empty() {
-        return Ok(md.to_string());
-    }
-    if !check(app).await.ok {
-        crate::bail!("Tidy needs the Gardener: set up the Gardener in Settings and try again.");
-    }
-    let (shielded, kept) = shield(md);
-    let prompt = format!(
-        "Fix spelling, grammar and punctuation in this Markdown. Change nothing else: keep every word choice, abbreviation, line break, list mark, \
-         heading and the order of everything. Keep markers like ⟦3⟧ exactly where they are. Don't add or remove sentences. \
-         If nothing needs fixing, return it unchanged.\n<<<\n{shielded}\n>>>"
-    );
-    let schema = serde_json::json!({ "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] });
-    let a = app.almanac();
-    let v = ollama(app).chat_json(a.model(crate::almanac::Task::Quick), "You are a careful copy editor. You fix mistakes and never rewrite.", &prompt, schema).await?;
-    let fixed = v["text"].as_str().unwrap_or("").trim_matches('\n').to_string();
-    let Some(out) = unshield(&fixed, &kept) else {
-        crate::bail!("Tidy lost part of the note (a link or chip), so nothing was changed. Try a smaller selection.");
-    };
-    // Same shape: as many lines, give or take a trailing blank one.
-    if out.trim_end().lines().count() != md.trim_end().lines().count() {
-        crate::bail!("Tidy changed the note's lines, so nothing was changed. Try a smaller selection.");
-    }
-    // Keep the original's trailing whitespace.
-    let trail = &md[md.trim_end().len()..];
-    Ok(format!("{}{trail}", out.trim_end()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,9 +184,7 @@ mod tests {
         assert!(!s.contains("[@Sam"));
         assert!(!s.contains("teh"));
         assert!(s.contains("abuot"));
-        assert_eq!(unshield(&s.replace("abuot", "about"), &kept).unwrap(), md.replace("abuot", "about"));
-        // A lost marker is refused.
-        assert!(unshield(&s.replace("⟦0⟧", ""), &kept).is_none());
+        assert_eq!(kept.len(), 7);
     }
 
     #[test]

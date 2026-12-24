@@ -382,7 +382,7 @@ export function Almanac({
             )}
             {page === "advanced" && (
               <>
-            {text("ollama_url", (form.provider ?? "ollama") === "ollama" ? "Ollama URL" : "Ollama URL (for related notes)", "http://localhost:11434")}
+            {(form.provider ?? "ollama") !== "ollama" && text("ollama_url", "Ollama address (for related notes)", "http://localhost:11434", "An IP or a name is enough, like 192.168.1.20.")}
             <label className="field">
               <span>What kind of garden is this?</span>
               <select
@@ -481,8 +481,8 @@ function McpSetup() {
     <fieldset className="mcp-setup">
       <legend>🔌 Let AI assistants search your garden (MCP)</legend>
       <p className="muted small-text">
-        Assistants can search notes (with @person, #tag, is:open filters), read them, look up people and to-dos, and add to your
-        Scratchpad. Nothing else is written, and it all stays on this Mac; whatever the assistant reads goes to its model.
+        Assistants can search notes (with @person, #tag, is:open filters), read them, look up people and to-dos, and add a
+        note to Unsorted. Nothing else is written, and it all stays on this Mac; whatever the assistant reads goes to its model.
       </p>
       <div className="mcp-snippet">
         <div className="chart-head">

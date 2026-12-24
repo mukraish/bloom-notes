@@ -17,7 +17,7 @@ const firstWords = (s: string, n = 7) =>
     .slice(0, n)
     .join(" ");
 
-/** The parts a piece takes off the scratchpad. */
+/** The parts a piece takes off the note. */
 export const partsOf = (p: Route) => (p.parts?.length ? p.parts : [p.chunk]);
 
 /** Top-level lines or bullets of a piece, each with its indented children. */
@@ -80,7 +80,7 @@ export function consequences(p: Route, tree: GardenTree | null, today = new Date
   const stamp = today.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const lines = p.formatted.split("\n").filter((l) => l.trim()).length;
   if (p.action === "append" && p.seed_id) {
-    out.push(`Adds ${lines} ${lines === 1 ? "line" : "lines"} to the end of “${p.seed_title || "Untitled"}”, under “From the scratchpad · ${stamp}”.`);
+    out.push(`Adds ${lines} ${lines === 1 ? "line" : "lines"} to the end of “${p.seed_title || "Untitled"}”, under where it came from and ${stamp}.`);
   } else {
     const where = p.bed
       ? `${tree?.plots.find((x) => x.slug === p.plot)?.title ?? p.plot} / ${p.bed_title ?? p.bed}`
@@ -95,7 +95,7 @@ export function consequences(p: Route, tree: GardenTree | null, today = new Date
   const themes = new Set([...p.formatted.matchAll(/\[#([^\]]+)\]\(theme:|(?:^|\s)#([A-Za-z][\w-]+)/g)].map((m) => m[1] ?? m[2]));
   if (themes.size) out.push(`Tags ${[...themes].map((t) => `#${t}`).join(", ")}.`);
   if (/🌵/.test(p.formatted)) out.push("Shows up under Friction.");
-  out.push(partsOf(p).length > 1 ? `Takes these ${partsOf(p).length} parts off the scratchpad.` : "Takes this piece off the scratchpad.");
+  out.push(partsOf(p).length > 1 ? `Takes these ${partsOf(p).length} parts off this note.` : "Takes this piece off this note.");
   return out;
 }
 

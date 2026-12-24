@@ -3,11 +3,11 @@
 // and, in the note, suggestions as they come and the outcomes at the end.
 // The words themselves are never kept (see src-tauri/src/listen.rs).
 
+import { addItem, addSummary } from "../editor/meetingSection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { api, onBackendEvent } from "../lib/api";
-import { groups, line, outcomeMarkdown, total } from "../lib/listen";
-import { markdownToHtml } from "../editor/markdown";
+import { groups, total } from "../lib/listen";
 import type { Almanac, ListenItem, ListenOutcome, ListenSettings as Settings, ListenStatus, Seed } from "../lib/types";
 
 export const LISTEN_DEFAULTS: Settings = { on: false, prompt: "ask", call_audio: true, service: "local", model: "" };
@@ -33,7 +33,7 @@ function Statement({ service }: { service: Settings["service"] }) {
         <strong>Tell people.</strong> Bloom doesn't announce itself to the others on a call. Many places and workplaces require that everyone knows, or agrees. That's up to you.
       </li>
       <li>
-        <strong>Nothing said is kept.</strong> Audio is never saved. The words stay in memory until the Gardener has read them, about a minute, and are then thrown away. Only outcomes are kept: to-dos, decisions, open questions.
+        <strong>Nothing said is kept.</strong> Audio is never saved. The words stay in memory until the Gardener has read them, about a minute, and are then thrown away. Only what the Gardener noted from them is kept: a summary, key points, to-dos, decisions and open questions.
       </li>
       <li>
         {service === "local" ? (
@@ -198,6 +198,7 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
   const status = all?.seed_id === seedId ? all : null;
   const [outcome, setOutcome] = useState<ListenOutcome | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [keepSummary, setKeepSummary] = useState(true);
   const here = Boolean(status);
   useEffect(() => {
     if (here) return setOutcome(null);
@@ -215,10 +216,10 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
     };
   }, [seedId, here]);
 
-  // At the end of the note, without taking the cursor from where you're typing.
-  const put = (md: string) => editor.chain().insertContentAt(editor.state.doc.content.size, markdownToHtml(md)).run();
+  // Into the note's "From the meeting" section, each in its group, without
+  // taking the cursor from where you're typing.
   const add = (i: ListenItem) => {
-    put(line(i));
+    addItem(editor, i);
     void api.listenDecide(i.id, "added");
   };
 
@@ -231,6 +232,16 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
           {status.state === "on" && <span className="listen-last muted small-text">{status.last || "Nothing heard yet"}</span>}
         </div>
         {status.message && <p className="small-text listen-message">{status.message}</p>}
+        {(status.so_far?.length ?? 0) > 0 && (
+          <div className="listen-so-far">
+            <span className="route-label">So far</span>
+            <ul>
+              {status.so_far!.slice(-4).map((g, k) => (
+                <li key={k}>{g}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {status.state === "waiting" && (
           <span className="row-actions">
             <button className="small" onClick={() => void api.listenRetry()}>
@@ -251,7 +262,7 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
             </button>
           </Suggestion>
         ))}
-        {status.state === "on" && fresh.length === 0 && <p className="muted small-text">To-dos, decisions and questions show up here as the Gardener catches them. Adding one puts it in the note.</p>}
+        {status.state === "on" && fresh.length === 0 && <p className="muted small-text">Every 20 seconds or so, key points, to-dos, decisions and questions show up here as the Gardener catches them. Adding one puts it in the note. A summary comes when it ends.</p>}
       </section>
     );
   }
@@ -261,13 +272,22 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
     setOutcome(null);
   };
   const chosen = outcome.items.filter((i) => picked.has(i.id));
+  const withSummary = Boolean(outcome.summary) && keepSummary;
   return (
     <section className="listen-panel">
       <div className="listen-panel-head">
-        <strong>🎙 What came out of this meeting</strong>
+        <strong>🎙 From this meeting</strong>
         <span className="muted small-text">{total(outcome)}</span>
       </div>
-      {outcome.summary && <p>{outcome.summary}</p>}
+      {outcome.summary && (
+        <div className="listen-group">
+          <h3>Summary</h3>
+          <label className="listen-item">
+            <input type="checkbox" checked={keepSummary} onChange={() => setKeepSummary(!keepSummary)} />
+            <span>{outcome.summary}</span>
+          </label>
+        </div>
+      )}
       {groups(outcome).map((g) => (
         <div key={g.title} className="listen-group">
           <h3>
@@ -298,20 +318,22 @@ export function ListenPanel({ seedId, editor, notify }: { seedId: string; editor
         </div>
       ))}
       <span className="row-actions">
-        {chosen.length > 0 && (
+        {(chosen.length > 0 || withSummary) && (
           <button
             className="small"
             onClick={async () => {
-              put(outcomeMarkdown(outcome, chosen));
+              if (withSummary) addSummary(editor, outcome.summary);
+              for (const i of chosen) addItem(editor, i);
+              await Promise.all(chosen.map((i) => api.listenDecide(i.id, "added").catch(() => undefined)));
               await done();
-              notify("Added to the note.");
+              notify("Added to the note, under “From the meeting”.");
             }}
           >
-            Add {chosen.length} to the note
+            {chosen.length ? `Add ${withSummary ? "the summary and " : ""}${chosen.length} to the note` : "Add the summary to the note"}
           </button>
         )}
         <button className="ghost small" onClick={() => void done()}>
-          {chosen.length ? "Discard" : "Done"}
+          {chosen.length || withSummary ? "Discard" : "Done"}
         </button>
       </span>
     </section>
@@ -341,7 +363,7 @@ export function ListenSettings({ form, set, secrets, setSecret }: { form: Almana
     <>
       <h3 id="transcribing">🎙 Transcribing meetings</h3>
       <label className="check-row">
-        <input type="checkbox" checked={l.on} onChange={(e) => change({ on: e.target.checked })} /> Turn meetings into outcomes as they happen
+        <input type="checkbox" checked={l.on} onChange={(e) => change({ on: e.target.checked })} /> Turn meetings into notes as they happen: a summary, key points, to-dos and decisions
       </label>
       {l.on && (
         <>

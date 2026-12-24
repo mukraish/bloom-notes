@@ -78,6 +78,8 @@ export interface Seed {
 
 export interface SeedSummary {
   id: string;
+  /** Only for you: lists mark it with a lock. */
+  private?: boolean;
   title: string;
   created: string;
   updated: string;
@@ -204,6 +206,8 @@ export interface ListenStatus {
   words: number;
   last: string;
   items: ListenItem[];
+  /** What the meeting has covered so far, a line per stretch. */
+  so_far?: string[];
 }
 
 export interface ListenOutcome {
@@ -579,6 +583,17 @@ export interface TaskModels {
   ask: string;
 }
 
+/** An Ollama found on your network. */
+export type OllamaFound = {
+  url: string;
+  /** The computer's address, or "This Mac". */
+  name: string;
+  version: string;
+  /** Its models, biggest first, without the embedding ones. */
+  models: string[];
+  this_mac: boolean;
+};
+
 export interface ModelInfo {
   name: string;
   size_gb: number;
@@ -929,7 +944,7 @@ export interface Insights {
   suggestions: GardenSuggestion[];
 }
 
-/** Where one piece of the scratchpad should go. */
+/** Where one piece of a note should go. */
 export interface Route {
   chunk: string;
   formatted: string;
@@ -943,7 +958,7 @@ export interface Route {
   new_bed: boolean;
   reason: string;
   candidates: { id: string; title: string; score: number }[];
-  /** The scratchpad text it takes off the pad, when split or merged. */
+  /** The note's text it takes off the note, when split or merged. */
   parts?: string[];
 }
 
@@ -1281,4 +1296,41 @@ export interface Inbox {
   weeds: Weed[];
   todos: SuggestedTodo[];
   count: number;
+}
+
+/** A question Tidy has about the notes, with likely answers. */
+export interface CleanUpAsk {
+  /** The words in the notes it's about. */
+  quote: string;
+  question: string;
+  options: string[];
+}
+
+export interface CleanUpAnswer {
+  quote: string;
+  question: string;
+  answer: string;
+}
+
+/** A note written again as organized notes, for you to check. */
+export interface CleanedUp {
+  /** What the notes are about as a whole, to name the note by; "" if it gave none. */
+  title: string;
+  text: string;
+  /** People, numbers or links from your notes that aren't in it. */
+  missing: string[];
+}
+
+/** What was read from a picture in a note: kept beside it, found by search. */
+export interface ImageSeen {
+  /** The words in the picture, as written. */
+  text: string;
+  /** What it shows, in a sentence or two; "" when no model could say. */
+  description: string;
+  /** Why there's no description, when there isn't one. */
+  why_not: string;
+  model: string;
+  read_at: string;
+  /** You changed it. */
+  edited: boolean;
 }

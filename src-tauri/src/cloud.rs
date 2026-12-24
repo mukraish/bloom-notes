@@ -99,14 +99,22 @@ impl Cloud {
         if let Some(why) = self.missing(model) {
             crate::bail!("{why}");
         }
-        match self.send(http, model, system, user, schema).await {
+        match self.send(http, model, system, user, schema, None).await {
             // Some servers and models can't hold to a schema: ask in words instead.
             Err(e) if schema.is_some() && e.to_string().contains("(400") => {
                 let system = format!("{system}\n\nReply with JSON only, no prose, matching this JSON schema:\n{}", schema.map(Value::to_string).unwrap_or_default());
-                self.send(http, model, &system, user, None).await
+                self.send(http, model, &system, user, None, None).await
             }
             other => other,
         }
+    }
+
+    /// A question about a picture (`mime`, base64 `data`), answered in words.
+    pub async fn see(&self, http: &reqwest::Client, model: &str, system: &str, prompt: &str, mime: &str, data: &str) -> Result<String> {
+        if let Some(why) = self.missing(model) {
+            crate::bail!("{why}");
+        }
+        self.send(http, model, system, prompt, None, Some((mime, data))).await
     }
 
     /// Speech to text, for OpenAI-style services. Claude's API has none.
@@ -125,15 +133,21 @@ impl Cloud {
         Ok(self.read(resp).await?["text"].as_str().unwrap_or("").trim().to_string())
     }
 
-    async fn send(&self, http: &reqwest::Client, model: &str, system: &str, user: &str, schema: Option<&Value>) -> Result<String> {
+    async fn send(&self, http: &reqwest::Client, model: &str, system: &str, user: &str, schema: Option<&Value>, image: Option<(&str, &str)>) -> Result<String> {
+        // A picture goes before the words about it.
+        let content = |text: Value| match (self.kind, image) {
+            (_, None) => text,
+            (Kind::Anthropic, Some((mime, data))) => json!([{ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }, { "type": "text", "text": text }]),
+            (Kind::OpenAi, Some((mime, data))) => json!([{ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{data}") } }, { "type": "text", "text": text }]),
+        };
         let (path, mut body) = match self.kind {
             Kind::Anthropic => (
                 "/v1/messages",
-                json!({ "model": model, "max_tokens": 16000, "system": system, "messages": [{ "role": "user", "content": user }] }),
+                json!({ "model": model, "max_tokens": 16000, "system": system, "messages": [{ "role": "user", "content": content(json!(user)) }] }),
             ),
             Kind::OpenAi => (
                 if self.base == OPENAI_URL || self.base.ends_with("/v1") || self.base.contains("/openai") { "/chat/completions" } else { "/v1/chat/completions" },
-                json!({ "model": model, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }] }),
+                json!({ "model": model, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": content(json!(user)) }] }),
             ),
         };
         let mut req = self.request(http, reqwest::Method::POST, path).timeout(Duration::from_secs(300));
