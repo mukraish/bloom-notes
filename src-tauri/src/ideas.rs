@@ -62,8 +62,9 @@ fn all(app: &App) -> Result<Vec<Idea>> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
+/// Every idea, the ones you said no to included: the page lists those apart.
 pub fn list(app: &App) -> Result<Vec<Idea>> {
-    Ok(all(app)?.into_iter().filter(|i| i.state != "dismissed").collect())
+    all(app)
 }
 
 /// Reads your notes for new ideas of a kind ("all" for a mix). Returns how many it found.
@@ -84,7 +85,9 @@ pub async fn think(app: &App, kind: &str, scope: Scope, about: &str, hint: &str)
     let before = all(app)?;
     let each = (15000 / seeds.len()).clamp(450, 2000);
     let notes: String = seeds.iter().enumerate().map(|(i, s)| format!("\n[{}] {}\n{}\n", i + 1, s.title, s.body.chars().take(each).collect::<String>())).collect();
-    let past: String = before.iter().take(25).map(|i| format!("- {}\n", i.title)).collect();
+    let past: String = before.iter().filter(|i| i.state != "dismissed").take(25).map(|i| format!("- {}\n", i.title)).collect();
+    // What you turned down is said apart, so it doesn't come back in other words.
+    let refused: String = before.iter().filter(|i| i.state == "dismissed").take(40).map(|i| format!("- {}\n", i.title)).collect();
     let schema = serde_json::json!({ "type": "object", "required": ["ideas"], "properties": { "ideas": { "type": "array", "maxItems": 7, "items": {
         "type": "object", "required": ["kind", "title", "why", "first_step", "notes"],
         "properties": { "kind": { "type": "string", "enum": wanted.iter().map(|k| k.0).collect::<Vec<_>>() }, "title": { "type": "string" }, "why": { "type": "string" }, "first_step": { "type": "string" }, "notes": { "type": "array", "items": { "type": "integer" } } }
@@ -96,7 +99,11 @@ pub async fn think(app: &App, kind: &str, scope: Scope, about: &str, hint: &str)
          Skip anything my notes already plan or have as a to-do, and generic advice that would fit any team.",
         chrono::Local::now().format("%Y-%m-%d"),
         if hint.trim().is_empty() { String::new() } else { format!("What I want ideas about: {}\n\n", hint.trim()) },
-        if past.is_empty() { String::new() } else { format!("Already suggested, so don't repeat:\n{past}\n") },
+        format!(
+            "{}{}",
+            if past.is_empty() { String::new() } else { format!("Already suggested, so don't repeat:\n{past}\n") },
+            if refused.is_empty() { String::new() } else { format!("I said no to these. Don't suggest them again, or anything that amounts to the same thing in other words:\n{refused}\n") },
+        ),
         if wanted.len() > 1 { "5 to 7" } else { "3 to 5" },
         wanted.iter().map(|k| format!("- `{}`: {}", k.0, k.2)).collect::<Vec<_>>().join("\n"),
     );

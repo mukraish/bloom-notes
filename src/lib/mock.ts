@@ -203,6 +203,7 @@ function summary(s: Seed): SeedSummary {
     markers: s.markers,
     snippet: s.body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[#*>`\-[\]()]/g, "").slice(0, 120),
     open_sprouts: (s.body.match(/^\s*- \[ \]/gm) || []).length,
+    private: Boolean(s.private),
   };
 }
 
@@ -305,6 +306,18 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       return "";
     case "save_attachment":
       throw new Error("The browser preview can't save files.");
+    case "image_seen":
+      return null;
+    case "see_image":
+    case "correct_image":
+      return {
+        text: String(args.text ?? "Q1 Roadmap\n• GovCloud: Illuminate migration\n• Omni replaces Quicksight"),
+        description: String(args.description ?? "A slide titled Q1 Roadmap listing three projects."),
+        why_not: "",
+        model: "qwen3.5:9b",
+        read_at: new Date().toISOString(),
+        edited: args.text !== undefined,
+      };
     case "mcp_command":
       return "/Applications/Bloom Notes.app/Contents/MacOS/bloom-notes";
     case "discard_if_empty": {
@@ -563,7 +576,21 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
     case "practice_review":
       return "";
     case "thorns":
-      return [];
+      return [
+        {
+          key: "thorn:sample",
+          seed_id: seeds[0]?.id ?? "",
+          seed_title: seeds[0]?.title ?? "Cutover sync",
+          bed: "platform-migration",
+          kind: "thorn",
+          text: "Load test slipped again: the staging data was stale",
+          line: 3,
+          quiet_days: 2,
+          reason: "Marked 🌵 in your note: it set the work back.",
+          score: 1,
+          category: "rework",
+        },
+      ];
     case "farmers":
       return { people: MOCK_PEOPLE, merges: [] };
     case "find_farmers": {
@@ -604,6 +631,11 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
         buckets: [{ slug: "topics", title: "Topics", description: "Every subject." }], review_focus: "loose threads",
         tips: ["Preview tip: write first, sort later."], templates: [{ name: "Meeting", icon: "🗓️", body: "**Notes**\n- \n\n**Action items**\n- [ ] " }],
       }));
+    case "find_ollama":
+      return [
+        { url: "http://localhost:11434", name: "This Mac", version: "0.13.0", models: ["qwen3.5:9b", "llama3.2:3b"], this_mac: true },
+        { url: "http://192.168.1.42:11434", name: "192.168.1.42", version: "0.13.0", models: ["qwen3:30b-a3b", "gemma3:12b"], this_mac: false },
+      ];
     case "ollama_models":
       return [
         { name: "llama3.2:3b", size_gb: 2, parameters: "3.2B", family: "llama", embedding: false, thinking: false, loaded: false },
@@ -850,7 +882,7 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
     case "talking_points":
       return { title: `${args.kind[0].toUpperCase()}${args.kind.slice(1)} · Dec 18`, insertable: true, markdown: "**Since last time**\n\n- Resized the transform warehouse · [[Snowflake cost plan]]\n\n**Today**\n\n- Send Dana the forecast, due today · [[Dana 1:1]]\n\n**In the way**\n\n- Waiting on the Astronomer quote · [[Platform staff]]" };
     case "ideas_list":
-      return (JSON.parse(localStorage.getItem("bloom-mock-ideas") ?? "[]") as { state: string }[]).filter((i) => i.state !== "dismissed");
+      return JSON.parse(localStorage.getItem("bloom-mock-ideas") ?? "[]");
     case "ideas_think": {
       const have = JSON.parse(localStorage.getItem("bloom-mock-ideas") ?? "[]");
       const from = seeds.filter((s) => !s.composted && s.title).slice(0, 2).map((s) => ({ id: s.id, title: s.title }));
@@ -957,11 +989,6 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
     }
     case "merge_beds":
       return 0;
-    case "get_scratchpad":
-      return localStorage.getItem("bloom-mock-scratchpad") ?? "";
-    case "save_scratchpad":
-      localStorage.setItem("bloom-mock-scratchpad", args.text);
-      return;
     case "suggest_routes":
       if (meta().routes) return meta().routes;
       return (args.text as string).split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean).map((chunk) => ({
@@ -970,11 +997,12 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
     case "apply_routes": {
       // plant each piece: onto the end of a note, or as a new note in a bed
       const out: Seed[] = [];
-      let pad = localStorage.getItem("bloom-mock-scratchpad") ?? "";
+      const source = find(args.from);
+      let pad = source.body;
       for (const r of args.routes as { chunk: string; formatted: string; action: string; seed_id?: string; title: string; plot?: string; bed?: string; parts?: string[] }[]) {
         if (r.action === "append" && r.seed_id) {
           const s = find(r.seed_id);
-          s.body = `${s.body.trimEnd()}\n\n**From the scratchpad**\n\n${r.formatted.trim()}\n`;
+          s.body = `${s.body.trimEnd()}\n\n**From “${source.title || "a new note"}”**\n\n${r.formatted.trim()}\n`;
           s.updated = now();
           out.push(s);
         } else {
@@ -984,8 +1012,9 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
         }
         for (const part of r.parts ?? [r.chunk]) pad = pad.replace(part, "");
       }
+      source.body = pad.replace(/\n{3,}/g, "\n\n").trim();
+      if (!source.body) seeds.splice(seeds.indexOf(source), 1);
       store(seeds);
-      localStorage.setItem("bloom-mock-scratchpad", pad.replace(/\n{3,}/g, "\n\n").trim());
       return out;
     }
     case "mulch_seeds":
@@ -1133,9 +1162,39 @@ export async function mockBackend(cmd: string, args: Record<string, any>): Promi
       const text = "Dana prefers async updates over a status meeting; send a written summary Fridays";
       return from && !(args.skip ?? []).includes(text) ? [{ seed_id: from.id, title: from.title, when: "Dec 10", text, about: "@Dana Whitfield" }] : [];
     }
-    case "tidy":
-      // A few common slips, fixed, so the review can be tried.
-      return (args.markdown as string).replace(/\bteh\b/g, "the").replace(/\bshoud\b/g, "should").replace(/\btomorow\b/g, "tomorrow").replace(/\brecieve\b/g, "receive").replace(/ i /g, " I ");
+    case "tidy_questions":
+      return [
+        { quote: "Can they work from home?", question: 'Who are "they"?', options: ["The Czech office staff", "@Petr"] },
+        { quote: "What they sell", question: 'Who are "they"?', options: ["Blackboard", "@Matt"] },
+      ];
+    case "clean_up": {
+      // A sample meeting, organized, with a question about "he" until it's answered.
+      const answers = (args.answers as { quote: string; answer: string }[] | undefined) ?? [];
+      const he = answers.find((a) => a.quote === "what he needs")?.answer;
+      return {
+        title: "Onboarding with @Matt: Blackboard data",
+        text: [
+          "## To-dos",
+          "- [ ] Hire someone to own data governance",
+          "- [ ] 2027 plan (budget, people) (due January 7th)",
+          `- [ ] Find out what ${he ?? "he"} needs for the GovCloud budget`,
+          "",
+          "## Open questions",
+          "- Can they work from home?",
+          "",
+          "## GovCloud",
+          "- Get Illuminate into GovCloud",
+          "  - Snowflake in GovCloud",
+          "  - US people required",
+          "- June deadline",
+          "",
+          "## Omni for the BI layer",
+          "- @Matt really impressed with Omni",
+          "- Platform cost $60k",
+        ].join("\n"),
+        missing: ["@Darius"],
+      };
+    }
     case "meetings_around": {
       // A sample week: something on now, earlier and later today, and either side.
       const at = (days: number, h: number, m = 0) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d; };

@@ -55,7 +55,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     id: "tidy",
     label: "Tidy",
-    hint: "Fix spelling and grammar; you review the changes",
+    hint: "Organize it, pull out to-dos, fix spelling; you check it first",
     icon: "✨",
     run: () => window.dispatchEvent(new Event("bloom:tidy")),
   },

@@ -99,6 +99,9 @@ describe("a note's stand-in title", () => {
     const { deriveTitle } = await import("../components/Seedbed");
     expect(deriveTitle("Steering meeting for the relaunch. We agreed to pilot in Leeds")).toBe("Steering meeting for the relaunch");
     expect(deriveTitle("- Call with Dr. Lee about v1.2")).toBe("Call with Dr. Lee about v1.2");
+    // A tidied note opens with its to-dos; they don't name it.
+    expect(deriveTitle("## To-dos\n\n- [ ] Hire for data governance\n\n## Open questions\n- Remote?\n\n## Primary focuses\n- GovCloud")).toBe("Primary focuses");
+    expect(deriveTitle("## To-dos\n- [ ] Call Sam")).toBe("To-dos");
   });
 
   it("warns when a small local model writes reports or answers", () => {
@@ -108,5 +111,21 @@ describe("a note's stand-in title", () => {
     expect(weakWriter(form("qwen3.5:4b", { provider: "anthropic" }), "ask")).toBeNull();
     expect(weakWriter(form("llama3.2:3b", { models: { quick: "", organize: "", writing: "qwen3.5:9b", ask: "" } }), "writing")).toBeNull();
     expect(weakWriter(form("llama3.2:latest"), "ask")).toBeNull();
+  });
+});
+
+describe("a note made of dropped files", () => {
+  it("is named after its files, not their markdown", async () => {
+    const { deriveTitle } = await import("../components/Seedbed");
+    expect(deriveTitle("![Screenshot 2026-12-11 at 11.09](attachments/2026-12-23-shot-ab12.png)\n\n[📎 planter-insert-pegged-part3.stl](attachments/2026-12-23-planter-cd34.stl)")).toBe(
+      "Screenshot 2026-12-11 at 11.09 and planter-insert-pegged-part3",
+    );
+    expect(deriveTitle("![board](attachments/x.png)\n\nAmp wiring for the speaker")).toBe("Amp wiring for the speaker");
+  });
+
+  it("shows a picture's first sentence, whole", async () => {
+    const { glimpse } = await import("../editor/attachments");
+    expect(glimpse("Photo of a MAX98357A amp board. It shows a blue board.")).toBe("Photo of a MAX98357A amp board.");
+    expect(glimpse("a ".repeat(80)).endsWith("…")).toBe(true);
   });
 });

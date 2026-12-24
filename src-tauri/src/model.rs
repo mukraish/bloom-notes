@@ -152,6 +152,9 @@ pub struct SeedSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remind: Option<String>,
     pub practice: bool,
+    /// Only for you: lists mark it with a lock.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

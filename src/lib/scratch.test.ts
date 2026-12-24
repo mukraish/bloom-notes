@@ -20,7 +20,7 @@ const piece = (over: Partial<Piece>): Piece => ({
   ...over,
 });
 
-describe("scratchpad pieces", () => {
+describe("a note's pieces", () => {
   it("splits by line, keeping indented children with their parent", () => {
     const p = piece({ chunk: "idea: demo day fridays\ntodo: ping lena\n  - re start date\nq: who owns cutover?" });
     const parts = split(p);
@@ -47,7 +47,7 @@ describe("scratchpad pieces", () => {
       "Links it to @Sam Lee on the People page.",
       "Tags #migration.",
       "Shows up under Friction.",
-      "Takes this piece off the scratchpad.",
+      "Takes this piece off this note.",
     ]);
     expect(consequences(piece({ action: "append", seed_id: "1", seed_title: "Token svc", formatted: "a\nb" }), null, new Date(2026, 11, 17))[0]).toMatch(
       /^Adds 2 lines to the end of “Token svc”/,

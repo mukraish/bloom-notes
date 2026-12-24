@@ -3,6 +3,7 @@
 // themes, tickets and meetings in it, how busy it's been, and where its roots
 // run to.
 
+import { PrivateMark } from "./PrivateMark";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { FieldInfo, FieldNote } from "../lib/types";
@@ -58,7 +59,7 @@ export function FieldCard({ plot, page, onClose, onPlant, onOpen, onField }: { p
   const noteRow = (n: FieldNote, extra?: string) => (
     <button key={n.id} className="field-row" onClick={() => onPlant(n.id)} onDoubleClick={() => onOpen(n.id)} title={page ? "Open it" : "Click to find it on the farm, double-click to open"}>
       <i className="dot" style={{ background: MOUND[n.condition] }} />
-      <span className="field-row-title">{n.title || "Untitled"}</span>
+      <span className="field-row-title"><PrivateMark id={n.id} />{n.title || "Untitled"}</span>
       <span className="muted">{extra ?? `${n.bed} · ${ago(n.updated)}`}</span>
     </button>
   );

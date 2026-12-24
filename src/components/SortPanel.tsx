@@ -1,21 +1,34 @@
-// The scratchpad: write anything, any order. The Gardener splits it into
-// pieces, tidies each into notes, and suggests where it belongs: an existing
-// seed, a new seed in a bed, or a new bed. You can split, merge or turn pieces
-// into to-dos, and each says exactly what planting it will do. You decide;
-// then it's planted.
+// Sorting a note into the garden: the Gardener splits it into pieces and
+// suggests where each belongs (an existing note, a new note in a topic, or a
+// new topic). You can split, merge or turn pieces into to-dos, and each says
+// exactly what planting it will do. Planted pieces leave the note; a note
+// sorted whole just moves.
 
-import { useEffect, useRef, useState } from "react";
-import { TidyReview } from "./TidyReview";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { GardenTree, Route } from "../lib/types";
+import type { GardenTree, Route, Seed } from "../lib/types";
 import { asTodos, consequences, hints, merge, split, splitCount, type Piece } from "../lib/scratch";
 import { displayHtml } from "../lib/display";
+import { showMe } from "../lib/showMe";
 
 interface Props {
+  /** The note's text, as saved. */
+  text: string;
+  /** The note it comes from. */
+  from: string;
   tree: GardenTree | null;
   onOpenSeed: (id: string) => void;
-  onChanged: () => void;
+  /** Planted; `all` when every piece went. */
+  onDone: (seeds: Seed[], all: boolean) => void;
+  onCancel: () => void;
   notify: (msg: string) => void;
+  /** Opened by Tidy: the text is the tidied note, not yet in the note. */
+  tidy?: {
+    /** Put the tidied text in the note (before its parts are planted); false if it can't. */
+    put: () => Promise<boolean>;
+    /** Keep the tidied note whole, here. */
+    keepOne: () => void;
+  };
 }
 
 interface Pick extends Piece {
@@ -26,54 +39,26 @@ interface Pick extends Piece {
 /** A destination, as the select stores it. */
 const dest = (r: Route) => (r.action === "append" ? `seed:${r.seed_id}` : r.new_bed ? "new-bed" : r.bed ? `bed:${r.plot}/${r.bed}` : "seedbed");
 
-export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
-  const [text, setText] = useState("");
-  const [loaded, setLoaded] = useState(false);
+export function SortPanel({ text, from, tree, onOpenSeed, onDone, onCancel, notify, tidy }: Props) {
   const [picks, setPicks] = useState<Pick[] | null>(null);
-  const [thinking, setThinking] = useState(false);
   const [planting, setPlanting] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    api.getScratchpad().then((t) => {
-      setText(t);
-      setLoaded(true);
-    });
+    let off = false;
+    api
+      .suggestRoutes(text, from)
+      .then((routes) => !off && setPicks(routes.map((r) => ({ ...r, include: true, editing: false, first: r }))))
+      .catch((e) => {
+        if (off) return;
+        notify(`The Gardener couldn't read it: ${e}`);
+        onCancel();
+      });
+    return () => {
+      off = true;
+    };
+    // Once, for the text it was opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const change = (t: string) => {
-    setText(t);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void api.saveScratchpad(t), 500);
-  };
-
-  const [tidy, setTidy] = useState<{ before: string; after: string } | null>(null);
-  const [tidying, setTidying] = useState(false);
-  const runTidy = async () => {
-    setTidying(true);
-    const before = text;
-    try {
-      setTidy({ before, after: await api.tidy(before) });
-    } catch (e) {
-      notify(String(e));
-    } finally {
-      setTidying(false);
-    }
-  };
-
-  const sort = async () => {
-    window.clearTimeout(timer.current);
-    await api.saveScratchpad(text);
-    setThinking(true);
-    try {
-      const routes = await api.suggestRoutes(text);
-      setPicks(routes.map((r) => ({ ...r, include: true, editing: false, first: r })));
-    } catch (e) {
-      notify(`The Gardener couldn't read it: ${e}`);
-    } finally {
-      setThinking(false);
-    }
-  };
 
   const update = (i: number, patch: Partial<Pick>) => setPicks((ps) => ps && ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
@@ -101,11 +86,10 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
     if (!chosen.length) return;
     setPlanting(true);
     try {
-      const seeds = await api.applyRoutes(chosen.map(({ include: _i, editing: _e, first: _f, ...r }) => r));
+      if (tidy && !(await tidy.put())) return;
+      const seeds = await api.applyRoutes(chosen.map(({ include: _i, editing: _e, first: _f, ...r }) => r), from);
       notify(`Planted ${chosen.length} ${chosen.length === 1 ? "piece" : "pieces"} into ${seeds.length} ${seeds.length === 1 ? "note" : "notes"}. 🌱`);
-      setText(await api.getScratchpad());
-      setPicks(null);
-      onChanged();
+      onDone(seeds, chosen.length === picks!.length);
     } catch (e) {
       notify(String(e));
     } finally {
@@ -128,54 +112,25 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
   const todoAt = (i: number) => update(i, { formatted: asTodos(picks![i].formatted) });
   const applyHint = (h: (typeof tips)[number]) => (h.kind === "merge" ? mergeAll(h.pieces) : h.kind === "split" ? splitAt(h.pieces[0]) : todoAt(h.pieces[0]));
 
-  return (
-    <div className="page scratchpad">
-      <div className="page-head">
-        <div>
-          <h1>📝 Scratchpad</h1>
-          <p className="muted">
-            Dump anything here, in any order. Leave a blank line between thoughts. When you're ready, the Gardener tidies each piece and
-            suggests where it belongs.
-          </p>
-        </div>
-        <div className="page-actions">
-          <button className="ghost" onClick={runTidy} disabled={tidying || !text.trim()} title="Fix spelling and grammar only; you review the changes">
-            {tidying ? "Tidying…" : "✨ Tidy"}
-          </button>
-          <button onClick={sort} disabled={thinking || !text.trim()}>
-            {thinking ? "Reading…" : "🌱 Sort into the garden"}
-          </button>
-        </div>
+  if (!picks) {
+    return (
+      <div className="scratch-thinking" role="status" ref={showMe}>
+        {tidy ? "✨ Tidied. Now finding where each part belongs…" : "🌿 The Gardener is reading the note and looking for where each piece belongs…"}
+        <button className="link-button small-text" style={{ marginLeft: 12 }} onClick={onCancel}>
+          Cancel
+        </button>
       </div>
-      {tidy && (
-        <TidyReview
-          before={tidy.before}
-          after={tidy.after}
-          onCancel={() => setTidy(null)}
-          onAccept={() => {
-            if (text === tidy.before) change(tidy.after);
-            else notify("The scratchpad changed while Tidy was checking it. Run Tidy again.");
-            setTidy(null);
-          }}
-        />
-      )}
+    );
+  }
 
-      <textarea
-        className="scratch-input"
-        value={text}
-        disabled={!loaded}
-        placeholder={"call w/ lena — can start mid jan, needs answer by fri\n\ntoken svc still blocked, ask jordan re: rotation\n\nidea: demo day every friday?"}
-        onChange={(e) => change(e.target.value)}
-      />
-
-      {thinking && <div className="scratch-thinking">🌿 The Gardener is reading your scratchpad and looking for where each piece belongs…</div>}
-
-      {picks && (
-        <section className="routes">
+  return (
+        <section className="routes" ref={showMe}>
           <div className="routes-head">
-            <h2>Where it goes</h2>
+            <h2>{tidy ? "✨ Tidied, and where each part goes" : "Where it goes"}</h2>
             <span className="muted small-text">
-              {picks.length} {picks.length === 1 ? "piece" : "pieces"} · untick any to leave on the scratchpad
+              {tidy
+                ? `Your note, organized and split into ${picks.length} ${picks.length === 1 ? "part" : "parts"} by subject. Nothing changes until you choose. Untick a part to keep it in this note.`
+                : `${picks.length} ${picks.length === 1 ? "piece" : "pieces"} · untick any to leave in this note`}
             </span>
           </div>
           {picks.length === 0 && <p className="muted">Nothing to sort.</p>}
@@ -226,14 +181,16 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
                   <input className="route-title" value={p.title} onChange={(e) => update(i, { title: e.target.value })} placeholder="Title for the new note" />
                 )}
                 {p.reason && <p className="route-reason">🌿 {p.reason}</p>}
-                <div className="route-compare">
-                  <div className="route-original">
-                    <div className="route-label">You wrote</div>
-                    <pre>{p.chunk}</pre>
-                  </div>
+                <div className={`route-compare ${tidy ? "single" : ""}`}>
+                  {!tidy && (
+                    <div className="route-original">
+                      <div className="route-label">You wrote</div>
+                      <pre>{p.chunk}</pre>
+                    </div>
+                  )}
                   <div className="route-formatted">
                     <div className="route-label">
-                      Tidied
+                      {tidy ? "This part" : "Tidied"}
                       <button className="link-button small-text" onClick={() => update(i, { editing: !p.editing })}>
                         {p.editing ? "done" : "edit"}
                       </button>
@@ -277,22 +234,25 @@ export function ScratchpadView({ tree, onOpenSeed, onChanged, notify }: Props) {
                     </ul>
                   </div>
                 )}
-                {!p.include && <p className="muted small-text">Stays on the scratchpad.</p>}
+                {!p.include && <p className="muted small-text">Stays in this note.</p>}
               </div>
             </div>
           ))}
           {picks.length > 0 && (
             <div className="routes-foot">
               <button onClick={plant} disabled={planting || chosen === 0}>
-                {planting ? "Planting…" : `🌱 Plant ${chosen} ${chosen === 1 ? "piece" : "pieces"}`}
+                {planting ? "Planting…" : tidy ? `✨ Use this · file ${chosen} ${chosen === 1 ? "part" : "parts"}` : `🌱 Plant ${chosen} ${chosen === 1 ? "piece" : "pieces"}`}
               </button>
-              <button className="ghost" onClick={() => setPicks(null)}>
-                Cancel
+              {tidy && (
+                <button className="ghost" onClick={tidy.keepOne} disabled={planting} title="Use the tidied note, but keep it whole, here">
+                  Keep it as one note
+                </button>
+              )}
+              <button className="ghost" onClick={onCancel} disabled={planting}>
+                {tidy ? "Keep mine" : "Cancel"}
               </button>
             </div>
           )}
         </section>
-      )}
-    </div>
   );
 }

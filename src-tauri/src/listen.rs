@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-/// Read once this many new words have built up…
-const ENOUGH_WORDS: usize = 70;
-/// …and this long has passed since the last read.
-const BETWEEN_READS: Duration = Duration::from_secs(45);
+/// Read once this many new words have built up (a few sentences)…
+const ENOUGH_WORDS: usize = 35;
+/// …and this long has passed since the last read: to-dos and points show up
+/// while the meeting is still going.
+const BETWEEN_READS: Duration = Duration::from_secs(20);
 /// At most this many words per reading, so a small model keeps up.
 const PER_READ: usize = 900;
 /// Longer than any meeting: it was forgotten.
@@ -75,6 +76,9 @@ struct Session {
     partial: HashMap<String, String>,
     words: usize,
     items: Vec<Item>,
+    /// What each stretch of the meeting covered, a sentence or two each: in
+    /// memory only, for the summary at the end.
+    gists: Vec<String>,
     next: u64,
     read_at: Instant,
     /// Dropping it closes the helper's stdin, which stops it.
@@ -95,6 +99,8 @@ pub struct Status {
     /// The last few words, so you can see it's working.
     last: String,
     items: Vec<Item>,
+    /// What the meeting has covered so far, a line per stretch.
+    so_far: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +155,7 @@ pub fn status(app: &App) -> Option<Status> {
             words: s.words,
             last: tail[tail.len().saturating_sub(14)..].join(" "),
             items: s.items.iter().filter(|i| i.state != "dismissed").cloned().collect(),
+            so_far: s.gists.clone(),
         }
     })
 }
@@ -205,6 +212,7 @@ fn run(app: Arc<App>, seed_id: &str, args: &[&str]) -> Result<()> {
             partial: HashMap::new(),
             words: 0,
             items: vec![],
+            gists: vec![],
             next: 1,
             read_at: Instant::now(),
             stdin: Some(stdin),
@@ -366,10 +374,13 @@ async fn read(app: &App, key: u64) -> Result<bool> {
         return Ok(false);
     }
     let note = app.load(&seed_id).unwrap_or_default();
-    let found = extract(app, &said, call, &note, &have).await?;
+    let (found, gist) = extract(app, &said, call, &note, &have).await?;
     let more = with(app, key, |s| {
         // Only now are they read. `said` goes when this returns.
         s.unread.drain(..n.min(s.unread.len()));
+        if !gist.is_empty() {
+            s.gists.push(gist);
+        }
         for mut i in found {
             i.id = s.next;
             s.next += 1;
@@ -381,9 +392,10 @@ async fn read(app: &App, key: u64) -> Result<bool> {
     Ok(more.unwrap_or(false))
 }
 
-async fn extract(app: &App, said: &str, call: bool, note: &Seed, have: &[Item]) -> Result<Vec<Item>> {
+/// The outcomes in a stretch of the meeting, and what it covered in a sentence or two.
+async fn extract(app: &App, said: &str, call: bool, note: &Seed, have: &[Item]) -> Result<(Vec<Item>, String)> {
     if words(said).len() < 4 {
-        return Ok(vec![]);
+        return Ok((vec![], String::new()));
     }
     let today = chrono::Local::now();
     let who_rule = if call {
@@ -395,23 +407,25 @@ async fn extract(app: &App, said: &str, call: bool, note: &Seed, have: &[Item]) 
     let known: String = have.iter().map(|i| format!("- {}\n", i.text)).collect();
     let prompt = format!(
         "Today is {}. Part of a meeting (\"{}\"), as a speech recognizer heard it, so expect small mistakes:\n<<<\n{said}>>>\n\n{}\
-         Pull out only what matters afterwards:\n\
+         It may be any kind of meeting: a team meeting, a 1:1, an update, a planning session or a call.\n\
+         `gist`: what this part covered, in one or two plain sentences under 40 words (\"\" if it was only small talk).\n\
+         `items`: what matters afterwards:\n\
+         - `point`: something shared worth remembering: an update, a fact, a number or date, a plan, a concern, feedback or context. Up to 6.\n\
          - `todo`: something a person said they, or someone else, will do. Start with a verb.\n\
-         - `decision`: something the group settled.\n\
+         - `decision`: a choice that was actually made (\"we decided\", \"let's go with\", \"we'll ship without it\"). Someone saying they'll do or look into something is a `todo`; wanting or hoping for something is a `point`.\n\
          - `question`: something left open that needs an answer.\n\
-         - `point`: a fact worth remembering (a number, a date, a risk). At most 2.\n\
          {who_rule}\n`due`: YYYY-MM-DD if a date or day was said for it, else \"\". Look it up, don't work it out: {days}.\n\
-         `text`: under 18 words, plain, with the specific names and numbers said. A to-do starts with its verb, without who does it. Small talk, greetings and thinking out loud give nothing: an empty list is a good answer.",
+         `text`: under 18 words, plain, with the specific names and numbers said. A to-do starts with its verb, without who does it. Small talk and greetings give nothing.",
         today.format("%Y-%m-%d (%A)"),
         note.title,
         if known.is_empty() { String::new() } else { format!("Already noted, so don't repeat:\n{known}\n") },
     );
-    let schema = serde_json::json!({ "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "maxItems": 12, "items": {
+    let schema = serde_json::json!({ "type": "object", "required": ["gist", "items"], "properties": { "gist": { "type": "string" }, "items": { "type": "array", "maxItems": 14, "items": {
         "type": "object", "required": ["kind", "text", "who", "due"],
         "properties": { "kind": { "type": "string", "enum": ["todo", "decision", "question", "point"] }, "text": { "type": "string" }, "who": { "type": "string" }, "due": { "type": "string" } }
     } } } });
     let a = app.almanac();
-    let v = crate::gardener::ollama(app).chat_json(a.model(crate::almanac::Task::Writing), "You take the minutes of a meeting: only what was agreed, decided or left open. Never invent anything that wasn't said.", &prompt, schema).await?;
+    let v = crate::gardener::ollama(app).chat_json(a.model(crate::almanac::Task::Writing), "You take the notes of a meeting: what it covered, what was shared, and what was agreed, decided or left open. Never invent anything that wasn't said.", &prompt, schema).await?;
     let heard = words(said);
     let facts = crate::summary::figures(&format!("{said} {}", note.title));
     let boxes: Vec<String> = note.body.lines().filter(|l| l.contains("[ ]") || l.contains("[x]")).map(crate::text::plain_inline).collect();
@@ -434,10 +448,14 @@ async fn extract(app: &App, said: &str, call: bool, note: &Seed, have: &[Item]) 
         } else if ["others", "someone", "unknown", "we", "team", "everyone", "none", "n/a"].contains(&who.to_lowercase().as_str()) || covered(&words(&who), &heard) < 0.5 {
             who.clear();
         }
-        let due = chrono::NaiveDate::parse_from_str(&get("due"), "%Y-%m-%d").ok().filter(|d| *d >= today.date_naive() && *d <= today.date_naive() + chrono::Duration::days(400)).map(|d| d.to_string());
+        // Only a to-do is due: a date on anything else is part of what it says.
+        let due = chrono::NaiveDate::parse_from_str(&get("due"), "%Y-%m-%d").ok().filter(|_| kind == "todo").filter(|d| *d >= today.date_naive() && *d <= today.date_naive() + chrono::Duration::days(400)).map(|d| d.to_string());
         out.push(Item { id: 0, kind, text, who, due, state: "new".into() });
     }
-    Ok(out)
+    // The gist has to be about what was said, too.
+    let gist = v["gist"].as_str().unwrap_or("").trim().to_string();
+    let gist = if words(&gist).len() >= 4 && covered(&words(&gist), &heard) >= 0.35 && crate::summary::grounded(&gist, &facts) { gist } else { String::new() };
+    Ok((out, gist))
 }
 
 /// "Raj will resize the warehouse" → "Resize the warehouse": who is kept apart.
@@ -473,15 +491,15 @@ async fn finish(app: &App, key: u64) {
             }
         }
     }
-    let Some((items, minutes, call, seed_id, title, heard)) = with(app, key, |s| (s.items.clone(), s.minutes, s.call, s.seed_id.clone(), s.title.clone(), s.words)) else { return };
+    let Some((items, gists, minutes, call, seed_id, title, heard)) = with(app, key, |s| (s.items.clone(), std::mem::take(&mut s.gists), s.minutes, s.call, s.seed_id.clone(), s.title.clone(), s.words)) else { return };
     let items: Vec<Item> = items.into_iter().filter(|i| i.state != "dismissed").collect();
-    let summary = sum_up(app, &title, &items).await;
+    let summary = sum_up(app, &title, &items, &gists).await;
     let o = Outcome { id: 0, seed_id: seed_id.clone(), title: title.clone(), at: now(), minutes, told_apart: call, summary, items };
     let many = |k: &str| o.items.iter().filter(|i| i.kind == k).count();
-    let line = if o.items.is_empty() {
-        format!("{minutes} min, {heard} words heard. Nothing was agreed or decided that the Gardener could tell.")
+    let line = if o.items.is_empty() && o.summary.is_empty() {
+        format!("{minutes} min, {heard} words heard. Nothing the Gardener could note.")
     } else {
-        format!("{} to-dos, {} decisions and {} open questions to look over. The words themselves are gone.", many("todo"), many("decision"), many("question"))
+        format!("A summary, {} key points, {} to-dos, {} decisions and {} open questions to look over. The words themselves are gone.", many("point"), many("todo"), many("decision"), many("question"))
     };
     {
         let ix = app.index.lock().unwrap_or_else(|p| p.into_inner());
@@ -503,17 +521,40 @@ async fn finish(app: &App, key: u64) {
     app.emit("garden-changed");
 }
 
-async fn sum_up(app: &App, title: &str, items: &[Item]) -> String {
-    if items.len() < 2 {
+async fn sum_up(app: &App, title: &str, items: &[Item], gists: &[String]) -> String {
+    if gists.is_empty() && items.is_empty() {
         return String::new();
     }
     let list: String = items.iter().map(|i| format!("- {}{}: {}\n", i.kind, if i.who.is_empty() { String::new() } else { format!(" ({})", i.who) }, i.text)).collect();
-    let prompt = format!("What came out of the meeting \"{title}\":\n{list}\nIn one or two plain sentences under 40 words: what it was about and what changed because of it. Only use the list.");
+    let covered: String = gists.iter().map(|g| format!("- {g}\n")).collect();
+    let prompt = format!(
+        "The meeting \"{title}\".\nWhat it covered, part by part:\n{covered}\nWhat came out of it:\n{list}\n\
+         Sum it up in two to four plain sentences under 80 words: what it was about, the main things shared, and anything decided or agreed. \
+         Say who decided or agreed only if it's clear above; don't call two people \"the team\". Only use what's above."
+    );
     let schema = serde_json::json!({ "type": "object", "properties": { "summary": { "type": "string" } }, "required": ["summary"] });
     let a = app.almanac();
-    let got = crate::gardener::ollama(app).chat_json(a.model(crate::almanac::Task::Writing), "You sum up meetings plainly. Never invent anything.", &prompt, schema).await;
-    let s = got.ok().and_then(|v| v["summary"].as_str().map(|s| s.trim().to_string())).unwrap_or_default();
-    if crate::summary::grounded(&s, &crate::summary::figures(&list)) { s } else { String::new() }
+    let facts = crate::summary::figures(&format!("{covered}{list}"));
+    let o = crate::gardener::ollama(app);
+    for _ in 0..2 {
+        let got = o.chat_json(a.model(crate::almanac::Task::Writing), "You sum up meetings plainly. Never invent anything.", &prompt, schema.clone()).await;
+        let s = got.ok().and_then(|v| v["summary"].as_str().map(|s| s.trim().to_string())).unwrap_or_default();
+        if !s.is_empty() && crate::summary::grounded(&s, &facts) {
+            return s;
+        }
+    }
+    fallback_summary(gists, items)
+}
+
+/// A summary without the model: what each part covered (already checked
+/// against what was said), or else the first few key points.
+fn fallback_summary(gists: &[String], items: &[Item]) -> String {
+    let end = |t: &str| if t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") };
+    if !gists.is_empty() {
+        return gists.iter().take(4).map(|g| end(g.trim())).collect::<Vec<_>>().join(" ");
+    }
+    let points: Vec<String> = items.iter().filter(|i| i.kind == "point").take(3).map(|i| end(i.text.trim())).collect();
+    if points.is_empty() { String::new() } else { format!("Covered: {}", points.join(" ")) }
 }
 
 pub fn stop(app: &App) {
@@ -667,7 +708,7 @@ mod tests {
     use super::*;
 
     fn session(call: bool) -> Session {
-        Session { key: 1, seed_id: String::new(), title: String::new(), started: Instant::now(), started_at: String::new(), minutes: 0, state: State::On, message: String::new(), call, during_call: false, unread: vec![], partial: HashMap::new(), words: 0, items: vec![], next: 1, read_at: Instant::now(), stdin: None }
+        Session { key: 1, seed_id: String::new(), title: String::new(), started: Instant::now(), started_at: String::new(), minutes: 0, state: State::On, message: String::new(), call, during_call: false, unread: vec![], partial: HashMap::new(), words: 0, items: vec![], gists: vec![], next: 1, read_at: Instant::now(), stdin: None }
     }
 
     #[test]
@@ -681,6 +722,14 @@ mod tests {
         s.said(false, "We should freeze deploys over the holidays.");
         let who: Vec<bool> = s.unread.iter().map(|l| l.me).collect();
         assert_eq!(who, [false, true, false]);
+    }
+
+    #[test]
+    fn a_meeting_always_gets_a_summary() {
+        let item = |kind: &str, text: &str| Item { id: 0, kind: kind.into(), text: text.into(), who: String::new(), due: None, state: "new".into() };
+        assert_eq!(fallback_summary(&["Migration status and costs".into(), "New hires in January.".into()], &[]), "Migration status and costs. New hires in January.");
+        assert_eq!(fallback_summary(&[], &[item("todo", "Write notes"), item("point", "Churn fell to 2%")]), "Covered: Churn fell to 2%.");
+        assert_eq!(fallback_summary(&[], &[]), "");
     }
 
     #[test]
@@ -704,18 +753,34 @@ mod tests {
     fn try_listen() {
         let Ok(audio) = std::env::var("BLOOM_TRY_AUDIO") else { return };
         let dir = tempfile::tempdir().unwrap();
-        let mut almanac = crate::almanac::Almanac { garden_path: dir.path().join("g").to_string_lossy().into(), chat_model: "qwen3.5:9b".into(), ..Default::default() };
+        let mut almanac = crate::almanac::Almanac { garden_path: dir.path().join("g").to_string_lossy().into(), chat_model: std::env::var("BLOOM_TRY_MODEL").unwrap_or("qwen3.5:9b".into()), ..Default::default() };
+        if let Ok(url) = std::env::var("BLOOM_TRY_OLLAMA") {
+            almanac.ollama_url = url;
+        }
         almanac.listen.on = true;
         let app = Arc::new(App::new(almanac, crate::index::Index::open(&dir.path().join("i.sqlite3")).unwrap()).unwrap());
         tauri::async_runtime::block_on(async {
             let s = app.create(false, None, None).await.unwrap();
-            run(app.clone(), &s.id, &["file", &audio, "--locale", "en_US"]).unwrap();
-            for _ in 0..240 {
+            // BLOOM_TRY_REALTIME: heard as fast as in a meeting, to see what shows up while it's going.
+            let realtime = std::env::var("BLOOM_TRY_REALTIME").is_ok();
+            let mut args = vec!["file", audio.as_str(), "--locale", "en_US"];
+            if realtime {
+                args.push("--realtime");
+            }
+            run(app.clone(), &s.id, &args).unwrap();
+            let start = Instant::now();
+            let mut shown = 0;
+            for _ in 0..600 {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 match status(&app) {
                     None => break,
                     Some(st) if st.state == State::Waiting => panic!("{}", st.message),
-                    _ => {}
+                    Some(st) => {
+                        for i in st.items.iter().skip(shown) {
+                            println!("{:>3}s {:?}: {} {}", start.elapsed().as_secs(), st.state, i.kind, i.text);
+                        }
+                        shown = st.items.len();
+                    }
                 }
             }
             let o = outcome(&app, &s.id).unwrap().expect("outcomes");

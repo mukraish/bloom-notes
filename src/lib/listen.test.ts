@@ -13,7 +13,16 @@ describe("meeting outcomes", () => {
   it("tells mine from others' and adds them up", () => {
     expect(groups(o).map((g) => g.title)).toEqual(["You agreed to", "Others agreed to", "Someone else agreed to", "Decided"]);
     expect(total(o)).toBe("In all: 3 to-dos (1 yours, 2 others'), 1 decision · 32 min");
-    expect(total({ items: [], minutes: 5 })).toBe("Nothing agreed or decided · 5 min");
+    expect(total({ items: [], minutes: 5 })).toBe("Nothing to note · 5 min");
+  });
+  it("keeps what an update meeting shared, first", () => {
+    const update = { ...o, items: [item(5, "point", "Churn fell to 2% in November"), item(6, "point", "Hiring pauses until March"), ...o.items] };
+    expect(groups(update)[0]).toMatchObject({ title: "Key points" });
+    expect(total(update)).toMatch(/^In all: 2 key points, 3 to-dos/);
+    const md = outcomeMarkdown(update, update.items.slice(0, 2));
+    expect(md).toContain("Deploys pause over the holidays.");
+    expect(md).toContain("**Key points**");
+    expect(outcomeMarkdown(update, [], true)).toContain("Deploys pause");
   });
   it("writes only what you chose", () => {
     const md = outcomeMarkdown(o, o.items.slice(0, 2));

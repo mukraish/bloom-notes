@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InsightsView } from "./components/Insights";
-import { ScratchpadView } from "./components/Scratchpad";
 import { ReviewView } from "./components/Review";
 import { WorkflowsView } from "./components/Workflows";
 import { KeepView } from "./components/Keep";
@@ -11,6 +10,8 @@ import { applyTheme } from "./lib/theme";
 import { SETUP_DONE_KEY, SETUP_EMPTY_KEY, Setup } from "./components/Setup";
 import { FarmersView, FarmerView, ThemesView, ThemeView } from "./components/Farmers";
 import { api, onBackendEvent } from "./lib/api";
+import { holdDropped } from "./editor/attachments";
+import { notePrivacy } from "./lib/privateNotes";
 import type { Attention,
   Almanac as AlmanacT,
   OrganizeJob,
@@ -52,7 +53,7 @@ export default function App() {
     if (v === "guide") return { kind: "guide", topic: q.get("topic") ?? undefined };
     if (v === "farmer" && q.get("id")) return { kind: "farmer", id: q.get("id")! };
     if (v === "ask") return { kind: "ask", id: q.get("id") ?? undefined };
-    return v && /^(today|garden|insights|scratchpad|review|thorns|workflows|practice|vines|ideas|talking|inbox|farmers|themes|sprouts|bloomed|recap|morning|wrapup)$/.test(v) ? ({ kind: v } as View) : { kind: "today" };
+    return v && /^(today|garden|insights|review|thorns|workflows|practice|vines|ideas|talking|inbox|farmers|themes|sprouts|bloomed|recap|morning|wrapup)$/.test(v) ? ({ kind: v } as View) : { kind: "today" };
   });
   const [seed, setSeed] = useState<Seed | null>(null);
   const [almanac, setAlmanac] = useState<AlmanacT | null>(null);
@@ -107,6 +108,7 @@ export default function App() {
       api.sprouts(showDone, recentBloomSince()),
     ]);
     setTree(t);
+    notePrivacy(t);
     setSprouts(sp);
     api.attention().then(setAttention).catch(() => undefined);
     refreshTitles();
@@ -257,6 +259,50 @@ export default function App() {
     [refresh],
   );
 
+  // Files or text dropped anywhere but into a note's text make a new note.
+  // (Dropped into a note's text, they go into that note.)
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => {
+    const inNote = (e: DragEvent) => (e.target as HTMLElement | null)?.closest?.(".ProseMirror") != null;
+    const carries = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).some((t) => t === "Files" || t === "text/plain");
+    let leaveTimer = 0;
+    const over = (e: DragEvent) => {
+      if (!carries(e)) return;
+      e.preventDefault();
+      window.clearTimeout(leaveTimer);
+      setDropping(!inNote(e));
+    };
+    const leave = () => {
+      window.clearTimeout(leaveTimer);
+      leaveTimer = window.setTimeout(() => setDropping(false), 80);
+    };
+    const drop = async (e: DragEvent) => {
+      setDropping(false);
+      if (e.defaultPrevented || inNote(e)) return;
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      const text = files.length ? "" : (e.dataTransfer?.getData("text/plain") ?? "");
+      if (!files.length && !text.trim()) return;
+      e.preventDefault();
+      holdDropped({ files, text });
+      try {
+        const s = await api.createSeed(false);
+        setSeed(s);
+        setView({ kind: "seed", id: s.id });
+        refresh();
+      } catch (err) {
+        window.dispatchEvent(new CustomEvent("bloom:toast", { detail: String(err) }));
+      }
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, [refresh]);
+
   // A prompt from a notification waits for you to come back to the window.
   const pendingPrompt = useRef<{ kind: string; event?: CalendarEvent; id?: string; at: number } | null>(null);
   const openPrompt = useCallback(
@@ -345,8 +391,9 @@ export default function App() {
         e.preventDefault();
         plant();
       } else if (k === "o") {
+        // Finding a note is Search's job: with nothing typed it lists them all.
         e.preventDefault();
-        setPalette("notes");
+        setForageOpen(true);
       } else if (k === "p") {
         e.preventDefault();
         setPalette("commands");
@@ -451,7 +498,7 @@ export default function App() {
   const commands: PaletteCommand[] = [
     { id: "new", label: "Plant a new note", icon: "🌱", keys: "⌘N", run: () => plant() },
     { id: "daily", label: "Open today's daily note", icon: "📅", keys: "⌘⇧D", run: openDaily },
-    { id: "switch", label: "Open a note by name", icon: "📄", keys: "⌘O", run: () => setPalette("notes") },
+    { id: "switch", label: "Find a note", icon: "🔍", keys: "⌘O", run: () => setForageOpen(true) },
     { id: "search", label: "Search & ask the Gardener", icon: "🔎", keys: "⌘⇧F", run: () => setForageOpen(true) },
     { id: "today", label: "Go to Today", icon: "☀️", run: go("today") },
     { id: "morning", label: "Morning brief (what's due, today's meetings)", icon: "🌅", run: go("morning") },
@@ -461,7 +508,6 @@ export default function App() {
     { id: "lock", label: "Lock private notes and 1:1s now", icon: "🔒", run: () => void api.lockPrivate().then(() => notify("🔒 Locked")) },
     { id: "setup", label: "Set up Bloom (connect Calendar, Jira, GitHub; choose how to organize)", icon: "🌱", run: () => setSetupOpen(true) },
     { id: "garden", label: "Go to the Garden", icon: "🌻", run: go("garden") },
-    { id: "scratchpad", label: "Go to the Scratchpad", icon: "📝", run: go("scratchpad") },
     { id: "review", label: "Go to Review", icon: "🔍", run: go("review") },
     { id: "inbox", label: "From the Gardener (suggestions, weeds to pull, what automations found)", icon: "📬", run: go("inbox") },
     { id: "vines", label: "Go to Links (connections between notes, edit many at once)", icon: "🪢", run: go("vines") },
@@ -534,6 +580,7 @@ export default function App() {
           key={seed.id}
           seed={seed}
           slackStyleBold={almanac?.slack_style_bold ?? true}
+          tree={tree}
           onSaved={(s) => {
             adopt(s);
             refresh();
@@ -665,15 +712,6 @@ export default function App() {
         notify={notify}
       />
     );
-  } else if (view.kind === "scratchpad") {
-    main = (
-      <ScratchpadView
-        tree={tree}
-        onOpenSeed={(id) => open({ kind: "seed", id })}
-        onChanged={refresh}
-        notify={notify}
-      />
-    );
   } else if (view.kind === "garden") {
     main = (
       <GardenView
@@ -748,6 +786,11 @@ export default function App() {
     <div className="app">
       {/* The window has no title bar (Overlay style): this strip is where it can be dragged. */}
       <div className="titlebar" data-tauri-drag-region />
+      {dropping && (
+        <div className="drop-overlay" aria-hidden>
+          <div>📥 Drop to make a new note</div>
+        </div>
+      )}
       <div className="history-nav">
         <button
           className="history-btn"
@@ -779,8 +822,8 @@ export default function App() {
         thornCount={thornCount}
         practiceCount={practiceCount}
         onNavigate={open}
+        onChanged={refresh}
         onNewSeed={() => plant()}
-        onSwitch={() => setPalette("notes")}
           onForage={() => setForageOpen(true)}
         onAlmanac={() => {
           setAlmanacTab("settings");

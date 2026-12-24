@@ -308,7 +308,7 @@ func listen(_ locale: Locale, call: Bool, chunks: Bool) async throws {
     await theirs?.finish()
 }
 
-func hearFile(_ path: String, who: String, locale: Locale, chunks: Bool) async throws {
+func hearFile(_ path: String, who: String, locale: Locale, chunks: Bool, realtime: Bool = false) async throws {
     let f = try AVAudioFile(forReading: URL(fileURLWithPath: path))
     let e = try await ear(who, locale, chunks: chunks)
     say(["type": "ready", "call": false])
@@ -317,6 +317,8 @@ func hearFile(_ path: String, who: String, locale: Locale, chunks: Bool) async t
         try f.read(into: b)
         if b.frameLength == 0 { break }
         e.hear(b)
+        // For trying it out: as fast as it would be heard in a meeting.
+        if realtime { try await Task.sleep(nanoseconds: UInt64(Double(b.frameLength) / b.format.sampleRate * 1e9)) }
     }
     await e.finish()
 }
@@ -334,7 +336,7 @@ func hearFile(_ path: String, who: String, locale: Locale, chunks: Bool) async t
                 Thread.detachNewThread { watch() }
                 while true { try await Task.sleep(nanoseconds: 60_000_000_000) }
             case "listen": try await listen(locale, call: !args.contains("--no-call"), chunks: chunks)
-            case "file" where args.count > 1: try await hearFile(args[1], who: option("--who") ?? "you", locale: locale, chunks: chunks)
+            case "file" where args.count > 1: try await hearFile(args[1], who: option("--who") ?? "you", locale: locale, chunks: chunks, realtime: args.contains("--realtime"))
             default: fail("usage", "bloom-listen watch | listen | file <path>")
             }
             say(["type": "done"])

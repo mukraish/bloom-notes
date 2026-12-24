@@ -1,8 +1,8 @@
 //! An MCP server over stdio, so AI assistants (Claude and others) can search
 //! and read your garden: `bloom-notes --mcp`. It reads the garden's files
 //! into its own in-memory index, so it never interferes with the running app.
-//! Everything stays on this Mac; the only write it can make is adding text to
-//! your Scratchpad.
+//! Everything stays on this Mac; the only write it can make is adding a new
+//! note to Unsorted.
 
 use crate::almanac::Almanac;
 use crate::app::App;
@@ -27,8 +27,8 @@ fn tools() -> Value {
           "inputSchema": s(json!({}), &[]) },
         { "name": "garden_overview", "description": "How the garden is organized (strategy, beds, themes) and what's pressing today: due promises, focus items, thorns (friction) and loose threads.",
           "inputSchema": s(json!({}), &[]) },
-        { "name": "add_to_scratchpad", "description": "Add text to the user's Scratchpad, for them to sort into the garden later. The only write this server can make.",
-          "inputSchema": s(json!({ "text": { "type": "string" } }), &["text"]) }
+        { "name": "add_note", "description": "Add a new note to the user's Unsorted, for them to sort into the garden later. Markdown is fine. The only write this server can make.",
+          "inputSchema": s(json!({ "text": { "type": "string" }, "title": { "type": "string" } }), &["text"]) }
     ])
 }
 
@@ -119,15 +119,14 @@ fn call(app: &App, name: &str, args: &Value) -> crate::error::Result<String> {
                 today.threads.iter().filter(|t| ok(&t.seed_id)).map(|t| format!("- {} (in {})", t.text, t.seed_title)).collect::<Vec<_>>().join("\n"),
             )
         }
-        "add_to_scratchpad" => {
+        "add_note" => {
             let text = arg("text");
             if text.trim().is_empty() {
                 crate::bail!("Nothing to add.");
             }
-            let pad = app.scratchpad()?;
-            let sep = if pad.trim().is_empty() { "" } else if pad.ends_with("\n\n") { "" } else if pad.ends_with('\n') { "\n" } else { "\n\n" };
-            app.save_scratchpad(&format!("{pad}{sep}{}\n", text.trim()))?;
-            "Added to the Scratchpad.".into()
+            let s = app.unsorted_note(arg("title").trim(), &text)?;
+            app.emit("garden-changed");
+            format!("Added a note to Unsorted ({}).", s.id)
         }
         _ => crate::bail!("Unknown tool {name}"),
     })
@@ -210,8 +209,10 @@ mod tests {
         assert!(found.contains(&s.id), "{found}");
         let about = text(handle(&app, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"notes_about_person","arguments":{"name":"Sam"}}})).unwrap());
         assert!(about.contains("draft cutover plan"), "{about}");
-        handle(&app, &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_to_scratchpad","arguments":{"text":"idea from Claude"}}})).unwrap();
-        assert_eq!(app.scratchpad().unwrap(), "idea from Claude\n");
+        let added = text(handle(&app, &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_note","arguments":{"text":"idea from Claude"}}})).unwrap());
+        let id = added.split('(').nth(1).unwrap().trim_end_matches(").");
+        let note = app.load(id).unwrap();
+        assert_eq!((note.body.as_str(), note.bed.as_deref()), ("idea from Claude\n", None), "{added}");
         // A private note and a 1:1 stay on this Mac.
         let p = app.create(false, None, None).await.unwrap();
         app.save_from_ui(crate::model::Seed { body: "svc migration: Sam is on a performance plan".into(), private: true, ..p.clone() }).unwrap();

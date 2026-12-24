@@ -3,16 +3,29 @@
 // is:open in:migration". Ask a question and the Gardener answers from your
 // notes, citing them.
 
-import { useEffect, useState } from "react";
+import { PrivateMark } from "./PrivateMark";
+import { Fragment, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { loadRecent, remember, saveRecent } from "../lib/recent";
-import type { Attention, Conversation, FarmerSummary, SearchHit, Standing, ThemeSummary } from "../lib/types";
+import type { Attention, Conversation, FarmerSummary, SearchHit, Standing, ThemeSummary, TitleEntry } from "../lib/types";
 import { renderCited } from "./Converse";
 import { STANDING } from "./Focus";
 import { formatDay } from "../lib/format";
 import { richClick } from "./Rich";
+import { searchGuide, type GuideTopic } from "../lib/guide";
 
-type Row = { kind: "recent"; q: string } | { kind: "ask" } | { kind: "seed"; hit: SearchHit; similar?: boolean } | { kind: "farmer"; f: FarmerSummary } | { kind: "theme"; t: ThemeSummary };
+type Row =
+  | { kind: "recent"; q: string }
+  | { kind: "ask" }
+  /** `group`, with nothing typed: notes you keep coming back to, or every note. */
+  | { kind: "seed"; hit: SearchHit; similar?: boolean; group?: "warm" | "all" }
+  | { kind: "farmer"; f: FarmerSummary }
+  | { kind: "theme"; t: ThemeSummary }
+  | { kind: "help"; topic: GuideTopic };
+
+/** The heading over a group of rows, with nothing typed or for help. */
+const groupOf = (r: Row) => (r.kind === "seed" ? (r.group ?? null) : r.kind === "recent" ? "recent" : r.kind === "help" ? "help" : null);
+const HEADINGS: Record<string, string> = { warm: "You keep coming back to", recent: "Recent searches", all: "All notes · newest first", help: "Help" };
 
 interface Props {
   onOpen: (id: string) => void;
@@ -33,8 +46,10 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
   const [askError, setAskError] = useState("");
   const [recent, setRecent] = useState<string[]>(loadRecent);
   const [attention, setAttention] = useState<Attention | null>(null);
+  const [all, setAll] = useState<TitleEntry[]>([]);
   useEffect(() => {
     api.attention().then(setAttention).catch(() => undefined);
+    api.noteTitles().then((t) => setAll([...t].sort((a, b) => b.updated.localeCompare(a.updated)))).catch(() => undefined);
   }, []);
 
   /** Keeps a search at the top of the history. */
@@ -70,7 +85,12 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
     if (!q) {
       // An empty box lists recent searches, newest first.
       // …after the notes you keep coming back to: likely the one you want.
-      setRows([...(attention?.warm ?? []).slice(0, 5).map((s) => ({ kind: "seed" as const, hit: { id: s.id, title: s.title, bed: s.bed, snippet: "", updated: s.updated } })), ...recent.map((r) => ({ kind: "recent" as const, q: r }))]);
+      // …then every note, newest first, to browse.
+      setRows([
+        ...(attention?.warm ?? []).slice(0, 5).map((s) => ({ kind: "seed" as const, group: "warm" as const, hit: { id: s.id, title: s.title, bed: s.bed, snippet: "", updated: s.updated } })),
+        ...recent.map((r) => ({ kind: "recent" as const, q: r })),
+        ...all.map((n) => ({ kind: "seed" as const, group: "all" as const, hit: { id: n.id, title: n.title, bed: n.place, snippet: "", updated: n.updated } })),
+      ]);
       setSelected(0);
       return;
     }
@@ -101,7 +121,9 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       if (stale) return;
       // A note that matches comes before asking, unless you asked a question.
       const asks = q.endsWith("?") || !out.some((r) => r.kind === "seed");
-      const rows = asks ? out : [...out.filter((r) => r.kind !== "ask"), ...out.filter((r) => r.kind === "ask")];
+      // "what is unsorted?": the Field Guide answers too, below the notes.
+      const help: Row[] = q.length >= 3 ? searchGuide(q).slice(0, 2).map((topic) => ({ kind: "help" as const, topic })) : [];
+      const rows = [...(asks ? out : [...out.filter((r) => r.kind !== "ask"), ...out.filter((r) => r.kind === "ask")]), ...help];
       setRows(rows);
       setSelected(0);
       // Then the same thing said in other words, added below so nothing moves.
@@ -116,14 +138,15 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
       stale = true;
       window.clearTimeout(t);
     };
-  }, [query, recent, attention]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, recent, attention, all]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (row?: Row) => {
     if (!row) return;
     if (row.kind === "recent") return setQuery(row.q);
     if (row.kind === "ask") return void ask();
     note(query);
-    if (row.kind === "seed") onOpen(row.hit.id);
+    if (row.kind === "help") window.dispatchEvent(new CustomEvent("bloom:navigate", { detail: { kind: "guide", topic: row.topic.id } }));
+    else if (row.kind === "seed") onOpen(row.hit.id);
     else if (row.kind === "farmer") onFarmer(row.f.farmer.id);
     else onTheme(row.t.slug);
     onClose();
@@ -189,18 +212,19 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
           </div>
         )}
         <div className="palette-results">
-          {!query.trim() && rows[0]?.kind === "seed" && <div className="palette-section">You keep coming back to</div>}
-          {rows[0]?.kind === "recent" && !answer && !asking && (
-            <div className="palette-section">
-              <span>Recent</span>
-              <button className="link-button" onClick={() => (setRecent([]), saveRecent([]))}>
-                Clear
-              </button>
-            </div>
-          )}
           {rows.map((r, i) => (
+            <Fragment key={r.kind === "recent" ? `r:${r.q}` : r.kind === "ask" ? "ask" : r.kind === "seed" ? `${r.group ?? ""}${r.hit.id}` : r.kind === "farmer" ? `f:${r.f.farmer.id}` : r.kind === "help" ? `h:${r.topic.id}` : `t:${r.t.slug}`}>
+            {groupOf(r) && groupOf(r) !== groupOf(rows[i - 1] ?? { kind: "ask" }) && !(groupOf(r) === "recent" && (answer || asking)) && (
+              <div className="palette-section">
+                <span>{HEADINGS[groupOf(r)!]}</span>
+                {groupOf(r) === "recent" && (
+                  <button className="link-button" onClick={() => (setRecent([]), saveRecent([]))}>
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
             <button
-              key={r.kind === "recent" ? `r:${r.q}` : r.kind === "ask" ? "ask" : r.kind === "seed" ? r.hit.id : r.kind === "farmer" ? `f:${r.f.farmer.id}` : `t:${r.t.slug}`}
               className={`palette-hit ${i === selected ? "selected" : ""}`}
               onMouseEnter={() => setSelected(i)}
               onClick={() => choose(r)}
@@ -230,7 +254,7 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
               ) : r.kind === "seed" ? (
                 <>
                   <div>
-                    <strong>{r.hit.title || "Untitled"}</strong>
+                    <strong><PrivateMark id={r.hit.id} />{r.hit.title || "Untitled"}</strong>
                     <span className="muted small-text">
                       {r.hit.bed ? ` · ${attention?.topics.find((t) => t.key.endsWith(`/${r.hit.bed}`))?.title ?? r.hit.bed}` : ""}
                       {r.hit.updated ? ` · ${formatDay(r.hit.updated)}` : ""}
@@ -241,6 +265,13 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
                   {/* Snippets come from SQLite FTS with only <b> highlighting. */}
                   <div className="muted snippet" dangerouslySetInnerHTML={{ __html: sanitizeSnippet(r.hit.snippet) }} />
                 </>
+              ) : r.kind === "help" ? (
+                <div>
+                  <strong>
+                    {r.topic.icon} {r.topic.question}
+                  </strong>
+                  <span className="muted small-text"> · Bloom Help</span>
+                </div>
               ) : r.kind === "farmer" ? (
                 <div>
                   <strong>🧑‍🌾 {r.f.farmer.name}</strong>
@@ -258,6 +289,7 @@ export function Forage({ onOpen, onFarmer, onTheme, onClose }: Props) {
                 </div>
               )}
             </button>
+            </Fragment>
           ))}
           {query && hits.length === 0 && <div className="muted palette-empty">Nothing found.</div>}
         </div>

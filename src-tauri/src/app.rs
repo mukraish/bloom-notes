@@ -40,8 +40,38 @@ pub struct App {
     pub listen: crate::listen::Desk,
 }
 
-/// The scratchpad: one file, outside any bed (the leading _ keeps it from being read as a seed).
+/// The old scratchpad: one file, outside any bed (the leading _ keeps it from
+/// being read as a seed). Its text moves into a note the first time Bloom opens.
 const SCRATCHPAD: &str = "_scratchpad.md";
+
+/// A note's text without the pieces planted elsewhere, blank lines tidied;
+/// empty when nothing's left but space.
+/// A piece's lines, to be found in the note however many blank lines sit
+/// between them.
+fn loosely(part: &str) -> Option<regex::Regex> {
+    let lines: Vec<String> = part.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).map(regex::escape).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    regex::Regex::new(&lines.join(r"[ \t]*\n(?:[ \t]*\n)*")).ok()
+}
+
+fn take_off(body: &str, routes: &[Route]) -> String {
+    let mut left = body.to_string();
+    for r in routes {
+        let parts: Vec<&str> = if r.parts.is_empty() { vec![r.chunk.trim()] } else { r.parts.iter().map(|p| p.trim()).collect() };
+        for part in parts.into_iter().filter(|p| !p.is_empty()) {
+            if let Some(i) = left.find(part) {
+                left.replace_range(i..i + part.len(), "");
+            } else if let Some(m) = loosely(part).and_then(|re| re.find(&left).map(|m| m.range())) {
+                // The same lines, with blank lines between them or not ("## Heading" then a gap then its list).
+                left.replace_range(m, "");
+            }
+        }
+    }
+    let kept: Vec<&str> = left.split("\n\n").map(str::trim_end).filter(|b| !b.trim().is_empty()).collect();
+    if kept.is_empty() { String::new() } else { kept.join("\n\n") + "\n" }
+}
 
 pub fn now() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
@@ -54,6 +84,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl App {
     pub fn new(almanac: Almanac, index: Index) -> Result<App> {
         let garden = Garden::open(almanac.garden_root())?;
+        crate::images::set_root(&almanac.garden_root());
         let http = reqwest::Client::builder().user_agent("BloomNotes/0.1").build()?;
         let sync_state = if almanac.github_remote.trim().is_empty() { SyncState::Disabled } else { SyncState::Idle };
         let app = App {
@@ -81,6 +112,7 @@ impl App {
             listen: Default::default(),
         };
         app.reindex()?;
+        app.move_scratchpad_into_a_note()?;
         Ok(app)
     }
 
@@ -126,7 +158,9 @@ impl App {
         *self.almanac.write().unwrap_or_else(|p| p.into_inner()) = next.clone();
         if moved {
             *lock(&self.garden) = Garden::open(next.garden_root())?;
+            crate::images::set_root(&next.garden_root());
             self.reindex()?;
+            self.move_scratchpad_into_a_note()?;
             self.emit("garden-changed");
         }
         self.set_status(|s| {
@@ -496,14 +530,13 @@ impl App {
                 tree.seedbed.push(summary);
             }
         }
-        // Most relevant first: the strategy's fields in its order (Shipping
-        // before Next Up before Parked), then fields of your own; in each,
-        // the bed you worked in most recently first.
+        // The strategy's fields in its order (Shipping before Next Up before
+        // Parked), then fields of your own; in each, topics A to Z, so they
+        // stay where you left them when notes move between them.
         let buckets = self.almanac().strategy.guide().buckets;
         tree.plots.sort_by_key(|p| (buckets.iter().position(|b| b.slug == p.slug).unwrap_or(usize::MAX), plot_order(&p.slug)));
         for p in &mut tree.plots {
-            let latest = |b: &Bed| b.seeds.iter().map(|s| s.updated.clone()).max().unwrap_or_default();
-            p.beds.sort_by(|a, b| latest(b).cmp(&latest(a)).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+            p.beds.sort_by_cached_key(|b| (b.title.to_lowercase(), b.slug.clone()));
         }
         Ok(tree)
     }
@@ -1151,6 +1184,21 @@ impl App {
         !seed.private && (one_on_ones || !(Self::is_one_on_one(seed) || seed.plot.as_deref() == Some(crate::garden::ONE_ON_ONE_PLOT))) && crate::sensitive::signs(seed).is_empty()
     }
 
+    /// The notes showing a picture.
+    pub fn notes_showing(&self, rel: &str) -> Vec<Seed> {
+        self.live_seeds().into_iter().filter(|s| crate::images::pictures_in(&s.body).iter().any(|p| p == rel)).collect()
+    }
+
+    /// A picture's words changed: the notes showing it are found by them now.
+    pub fn reindex_showing(&self, rel: &str) -> Result<()> {
+        let showing = self.notes_showing(rel);
+        let mut ix = lock(&self.index);
+        for s in &showing {
+            ix.upsert(s)?;
+        }
+        Ok(())
+    }
+
     pub fn live_seeds(&self) -> Vec<Seed> {
         lock(&self.garden).all().0.into_iter().filter(|s| !s.composted && s.plot.as_deref() != Some(HARVEST_PLOT)).collect()
     }
@@ -1464,7 +1512,6 @@ impl App {
                 let quiet = members.iter().map(|p| p.days_since_edit.min(p.days_since_visit)).fold(f32::MAX, f32::min).floor() as i64;
                 let open: usize = members.iter().map(|p| p.open_sprouts).sum();
                 let title = self.bed_title(&format!("{active_plot}/{bed}"));
-                let says_value = members.iter().any(|p| files.get(&p.id).is_some_and(|s| threads::states_value(&s.body)));
                 // Planted today: give it a couple of days before asking where it's going.
                 let mut push = |what: &str, text: String, reason: String, score: f32| {
                     if quiet < 2 {
@@ -1485,15 +1532,9 @@ impl App {
                         category: None,
                     })
                 };
+                // How a note is written is yours: Review asks only about where things are.
                 match strategy {
-                    Strategy::Gfd => {
-                        if open == 0 {
-                            push("next", format!("“{title}” is shipping with no next action"), "Everything in Shipping needs one concrete next step. Add one, or park it.".into(), 2.6);
-                        }
-                        if !says_value {
-                            push("value", format!("What value does “{title}” deliver?"), "Nothing here says who benefits or how. Write the value, or park it: GMD only ships what's worth it.".into(), 2.2);
-                        }
-                    }
+                    Strategy::Gfd => {}
                     _ if quiet >= 30 && open == 0 => push(
                         "archive",
                         format!("“{title}” looks finished or paused"),
@@ -2088,21 +2129,63 @@ impl App {
         Ok(p)
     }
 
-    pub fn scratchpad(&self) -> Result<String> {
-        let path = lock(&self.garden).root.join(SCRATCHPAD);
-        Ok(std::fs::read_to_string(path).unwrap_or_default())
+    /// What was on the old scratchpad becomes a note in Unsorted, once: New
+    /// note does everything it did. Returns the note, if there was anything.
+    pub fn move_scratchpad_into_a_note(&self) -> Result<Option<Seed>> {
+        let garden = lock(&self.garden);
+        let path = garden.root.join(SCRATCHPAD);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.trim().is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(None);
+        }
+        drop(garden);
+        let s = self.unsorted_note("Scratchpad", &text)?;
+        // Only once the note is safely written.
+        std::fs::remove_file(&path)?;
+        Ok(Some(s))
     }
 
-    pub fn save_scratchpad(&self, text: &str) -> Result<()> {
-        let path = lock(&self.garden).root.join(SCRATCHPAD);
-        std::fs::write(path, text)?;
-        Ok(())
+    /// A new note in Unsorted with this text.
+    pub fn unsorted_note(&self, title: &str, body: &str) -> Result<Seed> {
+        let stamp = now();
+        let mut s = Seed { id: ulid::Ulid::generate().to_string(), title: title.trim().to_string(), created: stamp.clone(), updated: stamp, body: format!("{}\n", body.trim_end()), ..Default::default() };
+        s.soil.jira = text::jira_keys(&s.body);
+        s.soil.people = text::people(&s.body);
+        let garden = lock(&self.garden);
+        self.store(&garden, &mut s)?;
+        Ok(s)
     }
 
-    /// Plants the scratchpad pieces where you agreed they go, then takes them
-    /// off the scratchpad. Returns the seeds that changed or were made.
-    pub fn apply_routes(&self, routes: Vec<Route>) -> Result<Vec<Seed>> {
+    /// Plants pieces of the note `from` where you agreed they go, and takes
+    /// them off it. A note left empty is gone; one whose whole text goes to
+    /// one new place just moves there, keeping its history. Returns the notes
+    /// that changed or were made.
+    pub fn apply_routes(&self, routes: Vec<Route>, from: &str) -> Result<Vec<Seed>> {
+        let source = self.load(from)?;
+        let left = take_off(&source.body, &routes);
+        // The whole note to one new place: it moves, rather than being copied and thrown away.
+        if let [r] = routes.as_slice() {
+            if r.action != "append" && left.is_empty() && !r.formatted.trim().is_empty() {
+                let (plot, bed) = self.ready_bed(r)?;
+                let formatted = r.formatted.trim().to_string();
+                let title = r.title.trim().to_string();
+                self.update(from, |s| {
+                    s.body = format!("{formatted}\n");
+                    if !title.is_empty() && s.title.trim().is_empty() {
+                        s.title = title.clone();
+                        s.title_from = Some(TITLE_GARDENER.to_string());
+                    }
+                    s.soil.jira = text::jira_keys(&s.body);
+                    s.soil.people = text::people(&s.body);
+                    s.updated = now();
+                    Ok(())
+                })?;
+                return Ok(vec![self.move_seed(from, plot, bed)?]);
+            }
+        }
         let stamp = chrono::Local::now().format("%b %-d").to_string();
+        let label = if source.title.trim().is_empty() { "From a new note".to_string() } else { format!("From “{}”", source.title.trim()) };
         let mut touched = vec![];
         for r in &routes {
             let formatted = r.formatted.trim();
@@ -2110,23 +2193,17 @@ impl App {
                 continue;
             }
             let seed = match (r.action.as_str(), &r.seed_id) {
-                ("append", Some(id)) => self.update(id, |s| {
-                    s.body = format!("{}\n\n**From the scratchpad · {stamp}**\n\n{formatted}\n", s.body.trim_end());
+                ("append", Some(id)) if id != from => self.update(id, |s| {
+                    s.body = format!("{}\n\n**{label} · {stamp}**\n\n{formatted}\n", s.body.trim_end());
                     s.soil.jira = text::jira_keys(&s.body);
                     s.soil.people = text::people(&s.body);
                     s.mulched = false;
                     s.updated = now();
                     Ok(())
                 })?,
+                ("append", _) => continue,
                 _ => {
-                    let garden = lock(&self.garden);
-                    let (plot, bed) = (r.plot.clone().filter(|p| !p.is_empty()), r.bed.clone().filter(|b| !b.is_empty()));
-                    if let (Some(p), Some(b)) = (&plot, &bed) {
-                        if garden.bed_meta(p, b).is_none() {
-                            let title = r.bed_title.clone().unwrap_or_else(|| text::titleize(b));
-                            garden.write_bed_meta(p, b, &BedMeta { title, kind: BedKind::Topic, description: None, person: None, recurring_id: None, ..Default::default() })?;
-                        }
-                    }
+                    let (plot, bed) = self.ready_bed(r)?;
                     let stamp = now();
                     let mut s = Seed {
                         id: ulid::Ulid::generate().to_string(),
@@ -2134,32 +2211,45 @@ impl App {
                         title_from: (!r.title.trim().is_empty()).then(|| TITLE_GARDENER.to_string()),
                         created: stamp.clone(),
                         updated: stamp,
-                        plot: bed.as_ref().and(plot),
+                        plot,
                         bed,
                         body: format!("{formatted}\n"),
                         ..Default::default()
                     };
                     s.soil.jira = text::jira_keys(&s.body);
                     s.soil.people = text::people(&s.body);
+                    let garden = lock(&self.garden);
                     self.store(&garden, &mut s)?;
                     s
                 }
             };
             touched.push(seed);
         }
-        // Take the planted pieces off the scratchpad.
-        let mut pad = self.scratchpad()?;
-        for r in &routes {
-            let parts: Vec<&str> = if r.parts.is_empty() { vec![r.chunk.trim()] } else { r.parts.iter().map(|p| p.trim()).collect() };
-            for part in parts.into_iter().filter(|p| !p.is_empty()) {
-                if let Some(i) = pad.find(part) {
-                    pad.replace_range(i..i + part.len(), "");
-                }
+        if left.is_empty() {
+            crate::gardener::discard_empty(self, from);
+        } else {
+            self.update(from, |s| {
+                s.body = left.clone();
+                s.soil.jira = text::jira_keys(&s.body);
+                s.soil.people = text::people(&s.body);
+                s.updated = now();
+                Ok(())
+            })?;
+        }
+        Ok(touched)
+    }
+
+    /// The topic a piece goes to, made first when it's new.
+    fn ready_bed(&self, r: &Route) -> Result<(Option<String>, Option<String>)> {
+        let (plot, bed) = (r.plot.clone().filter(|p| !p.is_empty()), r.bed.clone().filter(|b| !b.is_empty()));
+        if let (Some(p), Some(b)) = (&plot, &bed) {
+            let garden = lock(&self.garden);
+            if garden.bed_meta(p, b).is_none() {
+                let title = r.bed_title.clone().unwrap_or_else(|| text::titleize(b));
+                garden.write_bed_meta(p, b, &BedMeta { title, kind: BedKind::Topic, description: None, person: None, recurring_id: None, ..Default::default() })?;
             }
         }
-        let tidy: Vec<&str> = pad.split("\n\n").map(str::trim).filter(|b| !b.is_empty()).collect();
-        self.save_scratchpad(&if tidy.is_empty() { String::new() } else { tidy.join("\n\n") + "\n" })?;
-        Ok(touched)
+        Ok((bed.as_ref().and(plot), bed))
     }
 
     /// Mulch a seed (rest it, off the farm) or wake it back up.
@@ -2544,6 +2634,7 @@ pub fn summarize(s: &Seed) -> SeedSummary {
         next_due: text::sprouts(&s.id, &s.title, None, &s.body).into_iter().filter(|p| !p.done).filter_map(|p| p.due).min(),
         remind: s.remind.clone(),
         practice: s.practice,
+        private: s.private,
     }
 }
 
@@ -2735,24 +2826,66 @@ mod tests {
         assert!(app.attachment_path("plots/x.md").is_err());
     }
 
+    fn route(chunk: &str, action: &str, seed: Option<&str>, plot: Option<&str>, bed: Option<&str>) -> Route {
+        Route {
+            chunk: chunk.into(), formatted: format!("- {chunk}"), action: action.into(), seed_id: seed.map(Into::into), seed_title: None,
+            title: "Dentist".into(), plot: plot.map(Into::into), bed: bed.map(Into::into), bed_title: Some("Health".into()), new_bed: true, reason: String::new(), candidates: vec![], parts: vec![],
+        }
+    }
+
+    #[test]
+    fn a_piece_comes_off_however_its_lines_are_spaced() {
+        // Sorting joins a heading to its list; the note has a blank line between them.
+        let body = "## To-dos\n\n- [ ] call Sam\n\n## Omni\n\n- BI layer\n- $60k\n\n## People\n\n- @Petr";
+        let left = take_off(body, &[route("## Omni\n- BI layer\n- $60k", "new", None, Some("work"), Some("omni"))]);
+        assert_eq!(left, "## To-dos\n\n- [ ] call Sam\n\n## People\n\n- @Petr\n");
+    }
+
     #[tokio::test]
-    async fn scratchpad_pieces_land_where_you_agree() {
+    async fn a_new_notes_pieces_land_where_you_agree() {
         let (_d, app) = test_app();
         let a = app.create(false, None, None).await.unwrap();
         app.save_from_ui(Seed { body: "- [ ] cutover".into(), ..a.clone() }).unwrap();
-        app.save_scratchpad("token svc blocked\n\ncall dentist\n\nkeep this\n").unwrap();
-        let route = |chunk: &str, action: &str, seed: Option<&str>, plot: Option<&str>, bed: Option<&str>| Route {
-            chunk: chunk.into(), formatted: format!("- {chunk}"), action: action.into(), seed_id: seed.map(Into::into), seed_title: None,
-            title: "Dentist".into(), plot: plot.map(Into::into), bed: bed.map(Into::into), bed_title: Some("Health".into()), new_bed: true, reason: String::new(), candidates: vec![], parts: vec![],
-        };
+        let n = app.create(false, None, None).await.unwrap();
+        app.save_from_ui(Seed { title: "Monday".into(), body: "token svc blocked\n\ncall dentist\n\nkeep this\n".into(), ..n.clone() }).unwrap();
         let touched = app
-            .apply_routes(vec![route("token svc blocked", "append", Some(&a.id), None, None), route("call dentist", "new", None, Some("personal"), Some("health"))])
+            .apply_routes(vec![route("token svc blocked", "append", Some(&a.id), None, None), route("call dentist", "new", None, Some("personal"), Some("health"))], &n.id)
             .unwrap();
-        assert!(touched[0].body.contains("**From the scratchpad"), "{}", touched[0].body);
+        assert!(touched[0].body.contains("**From “Monday”"), "{}", touched[0].body);
         assert!(touched[0].body.ends_with("- token svc blocked\n"));
         assert_eq!((touched[1].plot.as_deref(), touched[1].bed.as_deref(), touched[1].title.as_str()), (Some("personal"), Some("health"), "Dentist"));
         assert_eq!(app.bed_title("personal/health"), "Health", "the new bed is planted");
-        assert_eq!(app.scratchpad().unwrap(), "keep this\n", "planted pieces leave the scratchpad");
+        assert_eq!(app.load(&n.id).unwrap().body, "keep this\n", "planted pieces leave the note");
+    }
+
+    #[tokio::test]
+    async fn a_note_sorted_whole_moves_and_one_emptied_is_gone() {
+        let (_d, app) = test_app();
+        let n = app.create(false, None, None).await.unwrap();
+        app.save_from_ui(Seed { body: "call dentist\n".into(), ..n.clone() }).unwrap();
+        let moved = app.apply_routes(vec![route("call dentist", "new", None, Some("personal"), Some("health"))], &n.id).unwrap();
+        assert_eq!(moved[0].id, n.id, "the same note, moved");
+        assert_eq!((moved[0].bed.as_deref(), moved[0].title.as_str(), moved[0].body.as_str()), (Some("health"), "Dentist", "- call dentist\n"));
+
+        let a = app.create(false, None, None).await.unwrap();
+        app.save_from_ui(Seed { body: "old".into(), ..a.clone() }).unwrap();
+        let m = app.create(false, None, None).await.unwrap();
+        app.save_from_ui(Seed { body: "token svc blocked\n\n".into(), ..m.clone() }).unwrap();
+        app.apply_routes(vec![route("token svc blocked", "append", Some(&a.id), None, None)], &m.id).unwrap();
+        assert!(app.load(&m.id).is_err(), "nothing left of it");
+        assert!(app.load(&a.id).unwrap().body.contains("**From a new note"));
+    }
+
+    #[tokio::test]
+    async fn the_old_scratchpad_becomes_a_note_once() {
+        let (d, app) = test_app();
+        let pad = app.almanac().garden_root().join(SCRATCHPAD);
+        std::fs::write(&pad, "call w/ lena\n\nidea: demo day\n").unwrap();
+        let s = app.move_scratchpad_into_a_note().unwrap().unwrap();
+        assert_eq!((s.title.as_str(), s.bed.as_deref(), s.body.as_str()), ("Scratchpad", None, "call w/ lena\n\nidea: demo day\n"));
+        assert!(!pad.exists());
+        assert!(app.move_scratchpad_into_a_note().unwrap().is_none(), "only once");
+        drop(d);
     }
 
     #[tokio::test]

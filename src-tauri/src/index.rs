@@ -798,7 +798,7 @@ fn upsert(tx: &rusqlite::Transaction, s: &Seed) -> Result<()> {
     )?;
     tx.execute(
         "INSERT INTO seeds_fts (id, title, body) VALUES (?1, ?2, ?3)",
-        params![s.id, s.title, text::plain_text(&s.body)],
+        params![s.id, s.title, format!("{}\n{}", text::plain_text(&s.body), crate::images::words_in(&s.body))],
     )?;
     let sprouts = text::sprouts(&s.id, &s.title, s.bed.as_deref(), &s.body);
     for sp in &sprouts {
@@ -843,6 +843,12 @@ pub fn embed_text(s: &Seed) -> String {
     }
     t.push('\n');
     t.push_str(&text::plain_text(&s.body));
+    // What its pictures say and show.
+    let pictures = crate::images::words_in(&s.body);
+    if !pictures.is_empty() {
+        t.push_str("\n");
+        t.push_str(&pictures);
+    }
     t.chars().take(6000).collect()
 }
 

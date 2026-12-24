@@ -48,11 +48,14 @@ mod summary;
 mod fill;
 mod recap;
 mod rhythm;
+mod images;
+mod nearby;
 mod ollama;
 mod persona;
 mod roots;
 mod sealed;
 mod choices;
+mod cleanup;
 mod lock;
 mod secrets;
 mod sync;
@@ -549,6 +552,12 @@ async fn ollama_models(app: S<'_>, url: Option<String>) -> Result<Vec<ollama::Mo
     ollama::Ollama::new(app.http.clone(), &base).model_infos().await
 }
 
+/// Every Ollama on your network, this Mac's included. Only when you ask.
+#[tauri::command]
+async fn find_ollama(app: S<'_>) -> Result<Vec<nearby::Found>> {
+    Ok(nearby::find(&app.http).await)
+}
+
 /// The models an online provider offers this account. `key` tries a key
 /// before it's saved; otherwise the Keychain's is used.
 #[tauri::command]
@@ -672,8 +681,13 @@ fn dismiss_suggested_sprout(app: S, id: String, index: usize) -> Result<Seed> {
 }
 
 #[tauri::command]
-async fn tidy(app: S<'_>, markdown: String) -> Result<String> {
-    recall::tidy(&app, &markdown).await
+async fn clean_up(app: S<'_>, markdown: String, answers: Option<Vec<cleanup::Answer>>) -> Result<cleanup::CleanedUp> {
+    cleanup::clean_up(&app, &markdown, &answers.unwrap_or_default()).await
+}
+
+#[tauri::command]
+async fn tidy_questions(app: S<'_>, markdown: String) -> Result<Vec<cleanup::Ask>> {
+    cleanup::questions(&app, &markdown).await
 }
 
 /// A new 1:1 note with someone, filled in from your notes about them.
@@ -831,23 +845,13 @@ fn merge_beds(app: S, plot: String, bed: String, into_plot: String, into_bed: St
 }
 
 #[tauri::command]
-fn get_scratchpad(app: S) -> Result<String> {
-    app.scratchpad()
+async fn suggest_routes(app: S<'_>, text: String, from: Option<String>) -> Result<Vec<Route>> {
+    gardener::suggest_routes(&app, &text, from.as_deref()).await
 }
 
 #[tauri::command]
-fn save_scratchpad(app: S, text: String) -> Result<()> {
-    app.save_scratchpad(&text)
-}
-
-#[tauri::command]
-async fn suggest_routes(app: S<'_>, text: String) -> Result<Vec<Route>> {
-    gardener::suggest_routes(&app, &text).await
-}
-
-#[tauri::command]
-fn apply_routes(app: S, routes: Vec<Route>) -> Result<Vec<Seed>> {
-    let seeds = app.apply_routes(routes)?;
+fn apply_routes(app: S, routes: Vec<Route>, from: String) -> Result<Vec<Seed>> {
+    let seeds = app.apply_routes(routes, &from)?;
     app.emit("garden-changed");
     Ok(seeds)
 }
@@ -964,6 +968,25 @@ fn save_attachment(app: S, name: String, data: String) -> Result<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| error::Error::msg(format!("Couldn't read that file: {e}")))?;
     app.save_attachment(&name, &bytes)
+}
+
+/// A picture's words and what it shows: read once (or `again`), then kept.
+#[tauri::command]
+async fn see_image(app: S<'_>, path: String, again: Option<bool>) -> Result<images::Seen> {
+    images::see(&app, &path, again.unwrap_or(false)).await
+}
+
+/// What was read from a picture, if it has been.
+#[tauri::command]
+fn image_seen(app: S, path: String) -> Option<images::Seen> {
+    app.attachment_path(&path).ok()?;
+    images::load(&app.almanac().garden_root(), &path)
+}
+
+/// Your corrections to what was read from a picture.
+#[tauri::command]
+fn correct_image(app: S, path: String, text: String, description: String) -> Result<images::Seen> {
+    images::correct(&app, &path, &text, &description)
 }
 
 #[tauri::command]
@@ -1250,7 +1273,7 @@ const GUIDE_TOPICS: &[(&str, &str)] = &[
     ("names", "Why is everything named after a garden?"),
     ("lifecycle", "How do notes move through the garden?"),
     ("seed", "What is a seed?"),
-    ("seedbed", "What are Unsorted and the Scratchpad?"),
+    ("seedbed", "What is Unsorted? How do I sort a note into the garden?"),
     ("beds", "What is a topic? What is a field?"),
     ("strategies", "How are my topics organized?"),
     ("sprouts", "How do to-dos work?"),
@@ -1504,6 +1527,9 @@ pub fn run() {
             ask_garden,
             mcp_command,
             save_attachment,
+            see_image,
+            image_seen,
+            correct_image,
             open_attachment,
             garden_root,
             workflows,
@@ -1523,6 +1549,7 @@ pub fn run() {
             label_plants,
             practice,
             ollama_models,
+            find_ollama,
             cloud_models,
             cloud_keys,
             recap_data,
@@ -1547,7 +1574,8 @@ pub fn run() {
             conversation,
             update_conversation,
             delete_conversation,
-            tidy,
+            clean_up,
+            tidy_questions,
             meetings_around,
             set_automation,
             remove_automation,
@@ -1610,8 +1638,6 @@ pub fn run() {
             summarize_bed,
             insights,
             merge_beds,
-            get_scratchpad,
-            save_scratchpad,
             suggest_routes,
             apply_routes,
             snooze_seed,

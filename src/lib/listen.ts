@@ -12,12 +12,12 @@ export interface OutcomeGroup {
 export function groups(o: Pick<ListenOutcome, "items" | "told_apart">): OutcomeGroup[] {
   const todos = o.items.filter((i) => i.kind === "todo");
   return [
+    { title: "Key points", items: o.items.filter((i) => i.kind === "point") },
     { title: "You agreed to", items: todos.filter((i) => i.who === "me") },
     { title: "Others agreed to", items: todos.filter((i) => i.who && i.who !== "me") },
     { title: o.told_apart ? "Someone else agreed to" : "Agreed to, but it isn't clear by whom", items: todos.filter((i) => !i.who) },
     { title: "Decided", items: o.items.filter((i) => i.kind === "decision") },
     { title: "Still open", items: o.items.filter((i) => i.kind === "question") },
-    { title: "Worth remembering", items: o.items.filter((i) => i.kind === "point") },
   ].filter((g) => g.items.length > 0);
 }
 
@@ -28,13 +28,14 @@ export function total(o: Pick<ListenOutcome, "items" | "minutes">): string {
   const todos = o.items.filter((i) => i.kind === "todo");
   const mine = todos.filter((i) => i.who === "me").length;
   const parts = [
+    o.items.some((i) => i.kind === "point") && some(o.items.filter((i) => i.kind === "point").length, "key point"),
     todos.length > 0 && `${some(todos.length, "to-do")} (${mine} yours, ${todos.length - mine} ${mine ? "others'" : "for others or unclear"})`,
     ...(["decision", "question"] as const).map((k) => {
       const n = o.items.filter((i) => i.kind === k).length;
       return n > 0 && some(n, k === "question" ? "open question" : k);
     }),
   ].filter(Boolean);
-  return `${parts.length ? `In all: ${parts.join(", ")}` : "Nothing agreed or decided"}${o.minutes > 0 ? ` · ${o.minutes} min` : ""}`;
+  return `${parts.length ? `In all: ${parts.join(", ")}` : "Nothing to note"}${o.minutes > 0 ? ` · ${o.minutes} min` : ""}`;
 }
 
 /** One outcome as a line of the note. Other people's to-dos name them. */
@@ -45,9 +46,9 @@ export function line(i: ListenItem): string {
 }
 
 /** The chosen outcomes, for the note. */
-export function outcomeMarkdown(o: ListenOutcome, chosen: ListenItem[]): string {
-  const out = ["## Outcomes", ""];
-  if (o.summary) out.push(o.summary, "");
+export function outcomeMarkdown(o: ListenOutcome, chosen: ListenItem[], withSummary = true): string {
+  const out = ["## From the meeting", ""];
+  if (o.summary && withSummary) out.push(o.summary, "");
   for (const g of groups({ ...o, items: chosen })) out.push(`**${g.title}**`, "", ...g.items.map(line), "");
   return out.join("\n").trim();
 }

@@ -200,7 +200,7 @@ impl Almanac {
         match self.provider.as_str() {
             "anthropic" | "openai" => true,
             "compatible" => !on_this_mac(&self.cloud.compatible_url),
-            _ => !on_this_mac(&self.ollama_url),
+            _ => !on_this_mac(&crate::nearby::address(&self.ollama_url)),
         }
     }
 
@@ -370,6 +370,8 @@ mod tests {
         let a = Almanac { ollama_url: "http://studio.local:11434".into(), ..Default::default() };
         assert!(a.online(), "another computer's Ollama isn't this Mac");
         assert!(!Almanac::default().online());
+        assert!(!Almanac { ollama_url: "localhost".into(), ..Default::default() }.online(), "typed without http://");
+        assert!(Almanac { ollama_url: "192.168.1.20".into(), ..Default::default() }.online());
     }
 
     #[test]

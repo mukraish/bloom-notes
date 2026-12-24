@@ -2,6 +2,7 @@
 // the times it has learned you start and finish (see rhythm.rs); they're also
 // on Today and in the menu-bar icon.
 
+import { PrivateMark } from "./PrivateMark";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { CalendarEvent, DayBrief, DayNote, DayReview, Sprout } from "../lib/types";
@@ -297,7 +298,7 @@ export function WrapUpView(props: { onOpen: (id: string) => void; onNotesFor: (e
                 </label>
                 <div className="wrap-main">
                   <button className="link-button" onClick={() => props.onOpen(n.id)}>
-                    {n.new && <span className="day-new">new</span>} {n.title || "Untitled"}
+                    {n.new && <span className="day-new">new</span>} <PrivateMark id={n.id} />{n.title || "Untitled"}
                   </button>
                   <input className="wrap-context" placeholder="Add context (optional): what changed, what's next…" value={context[n.id] ?? ""} onChange={(e) => setContext({ ...context, [n.id]: e.target.value })} />
                 </div>

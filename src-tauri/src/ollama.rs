@@ -82,7 +82,8 @@ pub struct Ollama {
 
 impl Ollama {
     pub fn new(http: reqwest::Client, base: &str) -> Ollama {
-        Ollama { http, base: base.trim_end_matches('/').to_string(), cloud: None, hidden: Hidden::default() }
+        // "192.168.1.20" is enough: it gets http:// and Ollama's port.
+        Ollama { http, base: crate::nearby::address(base), cloud: None, hidden: Hidden::default() }
     }
 
     pub fn hiding(mut self, hidden: Hidden) -> Ollama {
@@ -162,11 +163,55 @@ impl Ollama {
         Ok(prose(v["message"]["content"].as_str().unwrap_or_default()))
     }
 
+    /// Whether `model` can look at pictures. Ollama says so per model; the
+    /// online services' current models all can.
+    pub async fn can_see(&self, model: &str) -> bool {
+        if self.cloud.is_some() {
+            return true;
+        }
+        let shown = self.http.post(format!("{}/api/show", self.base)).timeout(Duration::from_secs(10)).json(&json!({ "model": model })).send().await;
+        match shown {
+            Ok(r) => r.json::<Value>().await.ok().is_some_and(|v| v["capabilities"].as_array().is_some_and(|c| c.iter().any(|x| x == "vision"))),
+            Err(_) => false,
+        }
+    }
+
+    /// A question about a picture (`mime`, base64 `data`), answered in words.
+    pub async fn see(&self, model: &str, system: &str, prompt: &str, mime: &str, data: &str) -> Result<String> {
+        if let Some(c) = &self.cloud {
+            return Ok(prose(&c.see(&self.http, model, system, prompt, mime, data).await?));
+        }
+        let body = json!({
+            "model": model,
+            "stream": false,
+            "think": false,
+            "keep_alive": "30m",
+            // A picture takes a good part of the default window by itself.
+            "options": { "temperature": 0.1, "num_ctx": 8192 },
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": prompt, "images": [data] }
+            ]
+        });
+        let v = self.post_chat(body).await?;
+        Ok(prose(v["message"]["content"].as_str().unwrap_or_default()))
+    }
+
     /// Ollama reads only the first few thousand tokens unless told otherwise,
     /// so a long prompt (a whole year of notes) asks for a bigger window.
     /// Short prompts keep the default, so the model isn't reloaded for them.
-    async fn post_chat(&self, body: Value) -> Result<Value> {
+    async fn post_chat(&self, mut body: Value) -> Result<Value> {
         let _turn = TURN.lock().await;
+        // Asking for a different window than the model has loaded makes Ollama
+        // load it all again, which for a big model takes longer than the answer.
+        // A window at least as big as needed is already there: use it.
+        if let Some(want) = body["options"]["num_ctx"].as_u64() {
+            if self.loaded_window(body["model"].as_str().unwrap_or("")).await.is_some_and(|have| have >= want) {
+                if let Some(o) = body["options"].as_object_mut() {
+                    o.remove("num_ctx");
+                }
+            }
+        }
         let model = body["model"].as_str().unwrap_or("the model").to_string();
         let resp = match self.http.post(format!("{}/api/chat", self.base)).timeout(Duration::from_secs(300)).json(&body).send().await {
             Ok(r) => r,
@@ -180,6 +225,12 @@ impl Ollama {
             crate::bail!("Ollama said {status}: {text}");
         }
         Ok(resp.json().await?)
+    }
+
+    /// The window `model` is loaded with now, if it's loaded.
+    async fn loaded_window(&self, model: &str) -> Option<u64> {
+        let v: Value = self.http.get(format!("{}/api/ps", self.base)).timeout(Duration::from_secs(3)).send().await.ok()?.json().await.ok()?;
+        loaded_window_in(&v, model)
     }
 
     /// Every installed model, with what it can do and whether it's loaded.
@@ -387,6 +438,12 @@ mod prose_tests {
     }
 }
 
+/// The window `model` is loaded with, from Ollama's list of loaded models.
+fn loaded_window_in(ps: &Value, model: &str) -> Option<u64> {
+    let same = |n: &str| n == model || n.strip_suffix(":latest") == Some(model) || model.strip_suffix(":latest") == Some(n);
+    ps["models"].as_array()?.iter().find(|m| m["name"].as_str().is_some_and(same))?["context_length"].as_u64()
+}
+
 /// Sampling options, with a context window big enough for the prompt.
 fn options(temperature: f64, system: &str, user: &str) -> Value {
     let tokens = (system.len() + user.len()) / 3 + 1500;
@@ -394,5 +451,22 @@ fn options(temperature: f64, system: &str, user: &str) -> Value {
         json!({ "temperature": temperature })
     } else {
         json!({ "temperature": temperature, "num_ctx": tokens.next_power_of_two().clamp(8192, 32768) })
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn a_loaded_models_window_is_found_by_name() {
+        let ps = json!({ "models": [
+            { "name": "qwen4:35b-a3b", "context_length": 32768 },
+            { "name": "nomic-embed-text:latest", "context_length": 2048 }
+        ]});
+        assert_eq!(loaded_window_in(&ps, "qwen4:35b-a3b"), Some(32768));
+        assert_eq!(loaded_window_in(&ps, "nomic-embed-text"), Some(2048));
+        assert_eq!(loaded_window_in(&ps, "qwen3.5:9b"), None);
+        assert_eq!(loaded_window_in(&json!({}), "qwen4:35b-a3b"), None);
     }
 }

@@ -26,6 +26,11 @@ fn entry(name: &str) -> Result<keyring::Entry> {
 }
 
 pub fn get(name: &str) -> Option<String> {
+    // Tests never read your Keychain: a live try that needs a key takes it
+    // from BLOOM_TEST_<NAME>, set in your own shell.
+    #[cfg(test)]
+    return std::env::var(format!("BLOOM_TEST_{}", name.to_uppercase())).ok().filter(|s| !s.is_empty());
+    #[cfg(not(test))]
     entry(name).ok()?.get_password().ok().filter(|s| !s.is_empty())
 }
 

@@ -48,9 +48,6 @@ pub struct StrategyGuide {
     /// The tutorial, in Markdown.
     pub tutorial: &'static str,
     pub buckets: Vec<Bucket>,
-    /// How the Gardener tidies a piece of the scratchpad under this strategy.
-    #[serde(skip)]
-    pub format_rules: &'static str,
     /// What the review looks for, in a phrase.
     pub review_focus: &'static str,
     /// Short tips shown while you write a note.
@@ -96,7 +93,6 @@ impl Strategy {
                 tagline: "A handful of subjects. Every note sits under what it's about.",
                 best_for: "Getting started, or if you want the least structure possible.",
                 buckets: vec![Bucket { slug: "topics", title: "Topics", description: "Every subject you write about.", place: "se", limit: None, rests: false }],
-                format_rules: "Short bullets and fragments. Group related lines under a bold label if there are several threads.",
                 review_focus: "ideas, questions and follow-ups that went quiet",
                 tips: vec![
                     "Don't sort while you write: the Gardener files it under its subject.",
@@ -130,7 +126,6 @@ Keep **one level** of organization: a few broad subjects (a project, a team, a p
                     Bucket { slug: "resources", title: "Resources", description: "Reference and interests: how-tos, research, ideas to keep for later.", place: "sw", limit: None, rests: true },
                     Bucket { slug: "archive", title: "Archive", description: "Finished or paused projects and anything inactive.", place: "w", limit: None, rests: true },
                 ],
-                format_rules: "Short bullets. If the piece belongs to a project, lead with the outcome or status in one bold line, then the details.",
                 review_focus: "stalled projects, threads with no epic, and projects ready to archive",
                 tips: vec![
                     "Ask “which project is this for?”, not “what is this about?”.",
@@ -171,14 +166,11 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                     Bucket { slug: "blocked", title: "Blocked", description: "Stuck on someone or something else: chase it or drop it.", place: "e", limit: Some(3), rests: false },
                     Bucket { slug: "parked", title: "Parked", description: "Not worth doing now: ideas, nice-to-haves and reference.", place: "sw", limit: None, rests: true },
                 ],
-                format_rules: "Lead with one bold line `**Value:**` saying who benefits and how (only if the piece says so; otherwise `**Value:** ?`). \
-                    Then the next action as a `- [ ]` line starting with a verb. Move nice-to-haves to a final `Later:` line. Cut filler.",
-                review_focus: "shipping work with no next action or no stated value, too much in flight, and promises that went quiet",
+                review_focus: "too much in flight, and promises that went quiet",
                 tips: vec![
-                    "Start with the value: who benefits, and how? No answer means Parked.",
-                    "Every Shipping item needs one next action that starts with a verb.",
                     "Something new only starts when something ships. Shipping holds ~3.",
-                    "Nice-to-haves go on a `Later:` line. Cutting them is a win.",
+                    "Blocked work gets chased every few days, or moved to Parked.",
+                    "Not worth doing now? Park it. Cutting is a win.",
                     "Mark friction with 🌵 so it shows up in Friction.",
                 ],
                 templates: [
@@ -192,11 +184,10 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                 tutorial: r#"### The idea
 **Get Manure Done** is the no-nonsense cousin of *Getting Things Done*. Tracking everything isn't the goal; **delivering value** is. Everything else is compost.
 
-1. **Value first.** Every piece of work answers *who benefits, and how?* If nobody can say, it's **Parked**.
+1. **Value first.** Work that's worth doing now goes in **Shipping** or **Next Up**; the rest is **Parked**.
 2. **Finish before you start.** Keep **Shipping** to about **three** things. Something new only starts when something ships.
-3. **One next action.** Everything in Shipping has a concrete next step that starts with a verb.
-4. **Unblock or drop.** **Blocked** work gets chased every few days, or cut.
-5. **Cut ruthlessly.** Nice-to-haves go to **Parked**, and that's fine.
+3. **Unblock or drop.** **Blocked** work gets chased every few days, or cut.
+4. **Cut ruthlessly.** Nice-to-haves go to **Parked**, and that's fine.
 
 | | What goes here |
 |---|---|
@@ -206,12 +197,12 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
 | **Parked** | ideas, nice-to-haves, reference |
 
 ### How it works in Bloom
-- Sorting the Scratchpad leads each piece with its **Value:** and pulls out the next action as a to-do.
-- **Review** flags Shipping work with no next action or no stated value, a Shipping list that's grown past three, and promises that went quiet.
-- Note tips nudge you to write the value and the next action every time.
+- GMD decides where notes go: Shipping, Next Up, Blocked or Parked. It doesn't change how a note is written or tidied: your notes stay as you write them.
+- **Review** flags a Shipping list that's grown past three, and promises that went quiet.
+- Want to write down the value or the next step? The **Deliverable** template has a place for both, when you want it.
 
 ### The habit
-- **Daily:** work only on Shipping. Do the next action, then write the next one.
+- **Daily:** work only on Shipping.
 - **Weekly:** ship or cut something. Promote the most valuable Next Up item only when Shipping has room."#,
             },
             Strategy::Zettelkasten => StrategyGuide {
@@ -224,13 +215,10 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                     Bucket { slug: "slip-box", title: "Slip-box", description: "Permanent notes: one idea each, in your own words, linked to others.", place: "se", limit: None, rests: false },
                     Bucket { slug: "sources", title: "Sources", description: "Literature notes: what a meeting, doc, talk or article said.", place: "ne", limit: None, rests: false },
                 ],
-                format_rules: "One idea per note. State the idea as a short claim in bold on the first line, then 2 to 4 bullets of reasoning in the author's words. Name related notes as `[[Title]]` only if they are given.",
                 review_focus: "orphan notes with no links, and notes holding several ideas that should be split",
                 tips: vec![
-                    "One idea per note. If you write “also”, it's probably two notes.",
-                    "Write the idea as a claim in your own words, not a quote.",
                     "Before saving, ask: what does this connect to?",
-                    "Keep it short: under ~300 words.",
+                    "Link related notes with [[ ]] so the connections show in the Garden.",
                 ],
                 templates: [
                     vec![
@@ -243,14 +231,14 @@ Tiago Forte's **PARA** sorts notes by **how actionable** they are, not by topic:
                 tutorial: r#"### The idea
 Niklas Luhmann's **Zettelkasten** ("slip-box") is a web of **small notes**, each holding **one idea**, linked to related notes. Value comes from the connections, not the folders.
 
-- **Fleeting notes**: quick captures (the **Scratchpad**). Temporary.
+- **Fleeting notes**: quick captures (a new note in **Unsorted**). Temporary.
 - **Source notes**: what a meeting, doc or article said, briefly (**Sources**).
 - **Permanent notes**: one idea, in your own words, linked to others (**Slip-box**).
 - **Hubs**: a few beds that act as entry points into a cluster of related notes.
 
 ### How it works in Bloom
-1. Capture freely in the Scratchpad.
-2. Sorting tidies each piece into a single claim plus a few bullets.
+1. Capture freely in a new note.
+2. Sorting files each piece where it belongs; your words stay as you wrote them.
 3. The Gardener draws **roots** between related notes (see the Garden view).
 4. **Review** flags orphans (no connections) and notes covering several ideas, which you can split.
 
